@@ -1,0 +1,4 @@
+# Tools used while developing and in CI, never shipped. Locked separately in requirements-dev.lock.
+-c requirements.lock
+pytest
+pip-audit

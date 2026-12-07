@@ -1,0 +1,11 @@
+# Runtime packages we ask for. Exact versions are the Phase 0 candidate pins
+# (docs/PHASE0_REVIEW_CHECKLIST.md, section B). requirements.lock is generated from this file.
+langgraph==1.2.25
+langgraph-checkpoint==4.3.2
+langgraph-checkpoint-postgres==3.2.1
+langsmith==0.16.8
+langchain-core==1.9.1
+psycopg[binary]==3.3.9
+psycopg-pool==3.3.3
+pydantic==2.14.4
+ormsgpack==1.13.1
