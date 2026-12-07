@@ -1,0 +1,13 @@
+# Dependabot opens PRs for new versions of the things we pin by hand.
+# It does NOT read requirements.lock (wrong filename for it), so Python packages
+# are updated by us on purpose: edit *.in, re-run uv pip compile, review the diff.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /infra
+    schedule:
+      interval: weekly
