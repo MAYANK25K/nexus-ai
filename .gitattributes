@@ -1,0 +1,5 @@
+# Keep the same line endings on Windows, Mac and Linux.
+# Without this, Git on Windows rewrites files with CRLF and shell scripts and hashes can break.
+* text=auto eol=lf
+*.png binary
+*.woff2 binary
