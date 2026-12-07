@@ -31,6 +31,40 @@ jobs:
       - name: TRACE-01 (every threat has tests, every test has a threat)
         run: python tools/check_traceability.py docs
 
+  database:
+    name: database (row-level security tests)
+    runs-on: ubuntu-24.04
+    services:
+      db:
+        # Same image, same digest as infra/docker-compose.yml.
+        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        env:
+          POSTGRES_USER: nexus_admin
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: nexus
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U nexus_admin -d nexus"
+          --health-interval 5s --health-timeout 3s --health-retries 10
+    env:
+      POSTGRES_PASSWORD: ci-only-password
+      POSTGRES_PORT: "5433"
+      NEXUS_APP_PASSWORD: ci-only-app-password
+      REQUIRE_DB: "1" # in CI the database tests must run, never be skipped
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: |
+          python -m pip install --require-hashes -r requirements.lock
+          python -m pip install --require-hashes -r requirements-dev.lock
+      - name: RLS-DB and RLS-POOL against a real PostgreSQL
+        run: python -m pytest -q tests/test_rls_db.py
+
   code-scan:
     name: bandit + semgrep
     runs-on: ubuntu-24.04
@@ -45,9 +79,9 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-scan.lock
       # evidence/ holds frozen throwaway spike scripts (proof for D-01), not shipped code, so it is not scanned.
       - name: Bandit (Python security linter)
-        run: python -m bandit -r apps worker tools -ll
+        run: python -m bandit -r apps worker tools db -ll
       - name: Semgrep (pattern scanner)
-        run: semgrep scan --config p/python --config p/secrets --error --metrics=off apps worker tools
+        run: semgrep scan --config p/python --config p/secrets --error --metrics=off apps worker tools db
         env:
           SEMGREP_ENABLE_VERSION_CHECK: "0"
 
