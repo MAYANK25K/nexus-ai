@@ -59,3 +59,9 @@ def test_scanner_lock_has_hashes():
     assert "bandit==" in text and "semgrep==" in text
     pkgs = re.findall(r"^[A-Za-z0-9_.\-\[\]]+==", text, re.M)
     assert len(pkgs) == text.count("--hash=sha256:") or text.count("--hash=sha256:") >= len(pkgs)
+
+
+def test_ci_database_job_uses_digest_pinned_image_and_must_not_skip():
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert re.search(r"image:\s*pgvector/pgvector:pg16@sha256:[0-9a-f]{64}", text)
+    assert 'REQUIRE_DB: "1"' in text
