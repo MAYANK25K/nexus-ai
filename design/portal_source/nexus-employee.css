@@ -1,0 +1,12 @@
+.trans{background:#fff;border:1px solid var(--line);border-radius:10px;padding:8px 24px;min-height:420px;max-height:560px;overflow:auto}
+.turn{display:grid;grid-template-columns:90px 1fr;gap:16px;padding:16px 0;border-bottom:1px solid #EDF0F4}
+.turn:last-of-type{border-bottom:0}
+.who{font:700 14px 'Red Hat Display';color:var(--mute);padding-top:3px}
+.say{font-size:17px;max-width:640px}.say.me{font-weight:600}
+.say ol{margin:8px 0 0;padding-left:22px}.say li{margin:4px 0}
+.src{display:block;margin-top:10px;font-size:13px;color:var(--mute);border-left:3px solid var(--line);padding-left:10px}
+.qr{display:flex;flex-wrap:wrap;gap:10px;margin:8px 0 12px 106px}
+.qr button{min-height:48px;padding:0 18px;border-radius:8px;border:2px solid var(--blue);background:#fff;color:var(--blue);font-weight:700;font-size:16px;cursor:pointer}
+.compose{display:flex;gap:10px;margin-top:12px}
+.compose input{flex:1;min-height:52px;border:2px solid #BAC4D1;border-radius:8px;padding:0 16px;font-size:17px}
+.old{display:flex;justify-content:space-between;align-items:center;padding:10px 4px;border-bottom:1px solid var(--line);font-size:15px}
