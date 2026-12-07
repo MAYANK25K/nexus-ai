@@ -1,0 +1,61 @@
+"""Step 2 checks: the CI itself must follow our supply-chain rules.
+
+A scanner that can be swapped under us is worse than no scanner, so these
+tests read the workflow files and fail if a rule is broken.
+"""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+
+
+def test_workflows_exist():
+    names = {p.name for p in WORKFLOWS}
+    assert {"ci.yml", "scheduled-scans.yml"} <= names
+
+
+def test_every_action_is_pinned_by_full_commit_sha():
+    # Tags can be moved to malicious code (this happened to trivy-action in 2026). A SHA cannot.
+    for path in WORKFLOWS:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = re.search(r"uses:\s*(\S+)", line)
+            if m and not m.group(1).startswith("./"):
+                assert re.search(r"@[0-9a-f]{40}$", m.group(1)), f"{path.name}: not SHA-pinned: {m.group(1)}"
+
+
+def test_default_permissions_are_read_only():
+    for path in WORKFLOWS:
+        text = path.read_text(encoding="utf-8")
+        assert re.search(r"^permissions:\s*\n\s+contents:\s*read\s*$", text, re.M), f"{path.name}: no read-only default"
+        assert not re.search(r":\s*write\b", text), f"{path.name}: grants write access"
+
+
+def test_no_pull_request_target():
+    # pull_request_target runs with secrets on code from forks: a classic attack path.
+    for path in WORKFLOWS:
+        assert "pull_request_target" not in path.read_text(encoding="utf-8")
+
+
+def test_ci_runs_on_pull_requests_and_has_all_scanners():
+    text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "pull_request:" in text
+    for needle in ["pytest", "check_traceability.py", "bandit", "semgrep", "pip_audit", "trivy-action", "gitleaks-action"]:
+        assert needle in text, f"ci.yml is missing {needle}"
+
+
+def test_trivy_is_not_the_compromised_version():
+    for path in WORKFLOWS:
+        text = path.read_text(encoding="utf-8")
+        assert "0.69.4" not in text.replace("# 0.69.4 was the malicious binary", "")
+
+
+def test_scheduled_scan_exists():
+    assert "schedule:" in (ROOT / ".github" / "workflows" / "scheduled-scans.yml").read_text(encoding="utf-8")
+
+
+def test_scanner_lock_has_hashes():
+    text = (ROOT / "requirements-scan.lock").read_text(encoding="utf-8")
+    assert "bandit==" in text and "semgrep==" in text
+    pkgs = re.findall(r"^[A-Za-z0-9_.\-\[\]]+==", text, re.M)
+    assert len(pkgs) == text.count("--hash=sha256:") or text.count("--hash=sha256:") >= len(pkgs)
