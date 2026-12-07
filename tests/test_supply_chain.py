@@ -1,0 +1,65 @@
+"""Step 1 checks: the project must rebuild the same way everywhere.
+
+These are the first small versions of OPS-04 in docs/SECURITY_TEST_PLAN.md.
+They read files only, so they run anywhere with no database and no network.
+"""
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+LOCKS = ["requirements.lock", "requirements-dev.lock"]
+
+
+def lock_entries(path):
+    """Return {package line: text of its block} for every pinned package in a lock file."""
+    text = (ROOT / path).read_text(encoding="utf-8")
+    blocks = re.split(r"\n(?=[A-Za-z0-9_.\-\[\]]+==)", text)
+    return {b.splitlines()[0]: b for b in blocks if re.match(r"[A-Za-z0-9_.\-\[\]]+==", b)}
+
+
+def test_lock_files_exist_and_are_not_empty():
+    for name in LOCKS:
+        assert len(lock_entries(name)) > 5, f"{name} looks empty"
+
+
+def test_every_locked_package_has_a_hash():
+    # A package without a hash could be swapped for a tampered one without anyone noticing.
+    for name in LOCKS:
+        missing = [pkg for pkg, block in lock_entries(name).items() if "--hash=sha256:" not in block]
+        assert not missing, f"{name}: no hash for {missing}"
+
+
+def test_every_locked_package_is_pinned_to_one_exact_version():
+    for name in LOCKS:
+        for line in (ROOT / name).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith((" ", "#", "-")):
+                assert "==" in line, f"{name}: not pinned: {line}"
+
+
+def test_phase0_pins_are_present():
+    locked = lock_entries("requirements.lock")
+    wanted = {"langgraph": "1.2.25", "langgraph-checkpoint": "4.3.2",
+              "langgraph-checkpoint-postgres": "3.2.1", "langsmith": "0.16.8"}
+    for pkg, version in wanted.items():
+        assert any(line.startswith(f"{pkg}=={version}") for line in locked), f"{pkg} {version} missing"
+
+
+def test_compose_does_not_use_floating_latest_tag():
+    compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert ":latest" not in compose
+
+
+def test_database_port_is_bound_to_this_computer_only():
+    compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert '"127.0.0.1:' in compose, "database port must not be open to the network"
+
+
+def test_secrets_are_ignored_by_git_and_have_no_default_password():
+    assert ".env" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?" in compose
+
+
+def test_database_image_is_pinned_by_digest():
+    compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert re.search(r"image:\s*\S+@sha256:[0-9a-f]{64}", compose), "pin the image by its sha256 digest"
