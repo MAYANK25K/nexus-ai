@@ -18,3 +18,7 @@ node_modules/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Backups and keys: never committed (Step 7)
+backups/
+*.pem

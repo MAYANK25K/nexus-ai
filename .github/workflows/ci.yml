@@ -54,6 +54,7 @@ jobs:
       NEXUS_CHECKPOINT_PASSWORD: ci-only-checkpoint-password
       NEXUS_JOB_CLAIM_PASSWORD: ci-only-job-claim-password
       REQUIRE_DB: "1" # in CI the database tests must run, never be skipped
+      NEXUS_PG_MODE: local # run pg_dump/pg_restore from the runner, not inside docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,8 +65,10 @@ jobs:
       - run: |
           python -m pip install --require-hashes -r requirements.lock
           python -m pip install --require-hashes -r requirements-dev.lock
-      - name: RLS, CKPT-01 to 08 and QUEUE-01 to 04 against a real PostgreSQL
-        run: python -m pytest -q tests/test_rls_db.py tests/test_checkpoints.py tests/test_job_queue.py
+      - name: PostgreSQL 16 client tools (pg_dump must match the server version)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client-16
+      - name: RLS, CKPT, QUEUE and OPS-01/02/06/07 against a real PostgreSQL
+        run: python -m pytest -q tests/test_rls_db.py tests/test_checkpoints.py tests/test_job_queue.py tests/test_ops_backup.py
 
   code-scan:
     name: bandit + semgrep
@@ -81,9 +84,9 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-scan.lock
       # evidence/ holds frozen throwaway spike scripts (proof for D-01), not shipped code, so it is not scanned.
       - name: Bandit (Python security linter)
-        run: python -m bandit -r apps worker tools db -ll
+        run: python -m bandit -r apps worker tools db ops -ll
       - name: Semgrep (pattern scanner)
-        run: semgrep scan --config p/python --config p/secrets --error --metrics=off apps worker tools db
+        run: semgrep scan --config p/python --config p/secrets --error --metrics=off apps worker tools db ops
         env:
           SEMGREP_ENABLE_VERSION_CHECK: "0"
 
@@ -109,7 +112,7 @@ jobs:
         with:
           persist-credentials: false
       # v0.35.0 is the first trivy-action after the March 2026 compromise. Never use an older tag.
-      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
         with:
           scan-type: fs
           scanners: vuln,misconfig,secret
