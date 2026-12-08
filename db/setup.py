@@ -31,9 +31,13 @@ def run() -> None:
         if "nexus_job_claim" not in existing:
             conn.execute("CREATE ROLE nexus_job_claim LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         if "nexus_auth" not in existing:
-            # Placeholder for the identity module (Phase 2). No login yet, and no rights on checkpoints.
-            conn.execute("CREATE ROLE nexus_auth NOLOGIN NOSUPERUSER NOBYPASSRLS")
+            # The identity module: users, tenants, memberships. No rights on tenant data or checkpoints.
+            conn.execute("CREATE ROLE nexus_auth LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute("ALTER ROLE nexus_checkpoint NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        conn.execute("ALTER ROLE nexus_auth LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        conn.execute(sql.SQL("ALTER ROLE nexus_auth PASSWORD {}").format(sql.Literal(os.environ["NEXUS_AUTH_PASSWORD"])))
+        conn.execute("GRANT USAGE ON SCHEMA app TO nexus_auth")
+        conn.execute("ALTER ROLE nexus_auth SET search_path = app")
         conn.execute("ALTER ROLE nexus_job_claim NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute(
             sql.SQL("ALTER ROLE nexus_job_claim PASSWORD {}").format(sql.Literal(os.environ["NEXUS_JOB_CLAIM_PASSWORD"]))
@@ -58,6 +62,7 @@ def run() -> None:
         create_checkpoint_tables()  # the saver's own migration, run by the owner, never by the service
         apply_sql(conn, "002_checkpoints_security.sql")
         apply_sql(conn, "003_jobs.sql")
+        apply_sql(conn, "004_identity.sql")
 
 
 def apply_sql(conn, name: str) -> None:

@@ -11,3 +11,4 @@ pydantic==2.14.4
 ormsgpack==1.13.1
 pycryptodome
 httpx==0.29.0
+argon2-cffi==25.1.0
