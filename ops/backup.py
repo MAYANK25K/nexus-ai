@@ -1,0 +1,93 @@
+"""Encrypted backups (OPS-01, OPS-06, OPS-07).
+
+    python -m ops.backup keygen <folder>   make a key pair; the PRIVATE key goes offline, never on this machine
+    python -m ops.backup run               dump, encrypt and store one backup
+    python -m ops.backup check             alert if the newest backup is missing or older than 26 hours
+"""
+import getpass
+import os
+import re
+import stat
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from db.conn import load_env
+from ops import crypto
+from ops.alerts import Alert, AlertChannel
+from ops.pg import ROOT, PgSettings
+
+NAME = re.compile(r"^nexus-(\d{8}T\d{6}Z)\.dump\.enc$")
+MAX_AGE = timedelta(hours=26)
+
+
+def backup_dir() -> Path:
+    load_env()
+    return Path(os.environ.get("NEXUS_BACKUP_DIR", str(ROOT / "backups")))
+
+
+def write_backup(directory: Path, data: bytes, now: datetime) -> Path:
+    """Create a NEW file, never overwrite one (mode "xb"), and make it read-only. There is no delete function."""
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"nexus-{now.strftime('%Y%m%dT%H%M%SZ')}.dump.enc"
+    with open(path, "xb") as f:  # FileExistsError if it already exists
+        f.write(data)
+    os.chmod(path, stat.S_IREAD)
+    return path
+
+
+def run_backup(pg: PgSettings, public_pem: bytes, directory: Path, channel=None, now=None) -> Path:
+    now = now or datetime.now(timezone.utc)
+    try:
+        return write_backup(directory, crypto.encrypt(pg.dump(), public_pem), now)
+    except Exception as exc:
+        if channel is not None:
+            channel.send(Alert("SEV2", "Backup failed", f"backup job failed: {type(exc).__name__}"))
+        raise
+
+
+def newest_backup(directory: Path):
+    """Return (path, timestamp) of the newest well-formed backup file, or None."""
+    found = []
+    for p in directory.glob("nexus-*.dump.enc") if directory.exists() else []:
+        m = NAME.match(p.name)
+        if m and p.stat().st_size > 0:
+            found.append((datetime.strptime(m.group(1), "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc), p))
+    return max(found, key=lambda x: x[0]) if found else None
+
+
+def check_backup_freshness(directory: Path, channel, now=None) -> bool:
+    """OPS-06: True if fine; otherwise raises a SEV2 alert and returns False."""
+    now = now or datetime.now(timezone.utc)
+    newest = newest_backup(directory)
+    if newest is None:
+        channel.send(Alert("SEV2", "No backup found", "no valid backup file exists"))
+        return False
+    age = now - newest[0]
+    if age > MAX_AGE:
+        channel.send(Alert("SEV2", "Backup is stale", f"newest backup {newest[1].name} is {int(age.total_seconds() // 3600)} hours old; limit is 26"))
+        return False
+    return True
+
+
+def main(argv):
+    load_env()
+    if len(argv) >= 3 and argv[1] == "keygen":
+        out = Path(argv[2])
+        out.mkdir(parents=True, exist_ok=True)
+        passphrase = getpass.getpass("Passphrase for the PRIVATE key (write it down offline): ")
+        private, public = crypto.generate_keypair(passphrase)
+        (out / "backup_private.pem").write_bytes(private)
+        (out / "backup_public.pem").write_bytes(public)
+        print(f"Wrote {out}/backup_public.pem (this stays on the host) and {out}/backup_private.pem (move OFFLINE, then delete).")
+    elif len(argv) >= 2 and argv[1] == "run":
+        public = Path(os.environ["NEXUS_BACKUP_PUBLIC_KEY"]).read_bytes()
+        print("backup written:", run_backup(PgSettings.from_env(), public, backup_dir(), AlertChannel.from_env()))
+    elif len(argv) >= 2 and argv[1] == "check":
+        print("fresh" if check_backup_freshness(backup_dir(), AlertChannel.from_env()) else "ALERT RAISED")
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

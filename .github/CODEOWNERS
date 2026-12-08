@@ -1,0 +1,11 @@
+# Every dependency manifest, workflow and infrastructure file has a named owner (OPS-04).
+# To make this binding, turn on branch protection "Require review from Code Owners" for main (a repository setting).
+*                          @MAYANK25K
+/requirements*.in          @MAYANK25K
+/requirements*.lock        @MAYANK25K
+/pyproject.toml            @MAYANK25K
+/infra/docker-compose.yml  @MAYANK25K
+/.github/workflows/        @MAYANK25K
+/.github/CODEOWNERS        @MAYANK25K
+/ops/                      @MAYANK25K
+/db/                       @MAYANK25K

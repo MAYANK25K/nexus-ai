@@ -19,20 +19,20 @@ def load_env(path: Path = ROOT / ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
-def kwargs_for(user: str, password: str) -> dict:
+def kwargs_for(user: str, password: str, dbname: str = "") -> dict:
     load_env()
     return {
         "host": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
         "port": int(os.environ.get("POSTGRES_PORT", "5433")),
-        "dbname": os.environ.get("POSTGRES_DB", "nexus"),
+        "dbname": dbname or os.environ.get("POSTGRES_DB", "nexus"),
         "user": user,
         "password": password,
         "connect_timeout": 5,
     }
 
 
-def connect(user: str, password: str) -> psycopg.Connection:
-    return psycopg.connect(**kwargs_for(user, password))
+def connect(user: str, password: str, dbname: str = "") -> psycopg.Connection:
+    return psycopg.connect(**kwargs_for(user, password, dbname))
 
 
 def conninfo_for(user: str, password: str) -> str:
