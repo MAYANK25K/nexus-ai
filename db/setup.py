@@ -36,8 +36,6 @@ def run() -> None:
         conn.execute("ALTER ROLE nexus_checkpoint NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute("ALTER ROLE nexus_auth LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute(sql.SQL("ALTER ROLE nexus_auth PASSWORD {}").format(sql.Literal(os.environ["NEXUS_AUTH_PASSWORD"])))
-        conn.execute("GRANT USAGE ON SCHEMA app TO nexus_auth")
-        conn.execute("ALTER ROLE nexus_auth SET search_path = app")
         conn.execute("ALTER ROLE nexus_job_claim NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute(
             sql.SQL("ALTER ROLE nexus_job_claim PASSWORD {}").format(sql.Literal(os.environ["NEXUS_JOB_CLAIM_PASSWORD"]))
@@ -54,6 +52,8 @@ def run() -> None:
         conn.execute("CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION nexus_owner")
         conn.execute("GRANT USAGE ON SCHEMA app TO nexus_app")
         conn.execute("ALTER ROLE nexus_app SET search_path = app")
+        conn.execute("GRANT USAGE ON SCHEMA app TO nexus_auth")  # after CREATE SCHEMA above: a fresh database has no schema yet
+        conn.execute("ALTER ROLE nexus_auth SET search_path = app")
         conn.execute("GRANT USAGE ON SCHEMA app TO nexus_job_claim")
         conn.execute("ALTER ROLE nexus_job_claim SET search_path = app")
         conn.execute("CREATE SCHEMA IF NOT EXISTS checkpoints AUTHORIZATION nexus_owner")
