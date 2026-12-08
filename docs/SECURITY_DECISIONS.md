@@ -6,7 +6,7 @@ Status: Phase 0 final review draft (revision 5). Every decision below is a plan;
 
 | ID | Decision | State | Proven by | Revisit |
 |---|---|---|---|---|
-| D-01 | Checkpoints: gateway, own role and schema, forced row security on thread ID, strict serializer, off until proven. State holds IDs and codes only. If the spike fails, no PostgresSaver; state goes in `workflow_runs`. No accepted-risk path | Decided; spike result recorded before Phase 2 | CKPT-01 to CKPT-08 | Any LangGraph upgrade |
+| D-01 | Checkpoints: gateway, own role and schema, forced row security on thread ID, strict serializer, off until proven. State holds IDs and codes only. If the spike fails, no PostgresSaver; state goes in `workflow_runs`. No accepted-risk path | Decided. **Spike passed** (Phase 1, Step 4): CKPT-01 to CKPT-08 pass against real PostgreSQL 16 and run in CI. PostgresSaver is used only behind the gateway; the `workflow_runs` fallback is not needed | CKPT-01 to CKPT-08 | Any LangGraph upgrade |
 | D-02 | Audit: per-tenant HMAC chain, signed hourly anchors, nightly and pre-export verification, independent backups | Decided | AUD-01 to AUD-10 | Anchor interval after Phase 7 |
 | D-03 | MFA by permission flag for approvers, administrators, managers, operators and auditors. Recovery codes and MFA reset cannot restore privileged access without new TOTP | Decided | MFA-01 to MFA-09, AUTH-03 | Reset delay (24 h proposed) in Phase 2 |
 | D-04 | Emergency approval needs three distinct people. With fewer than three eligible people the path is switched off, not weakened | Decided | APR-13 | |

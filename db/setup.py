@@ -5,9 +5,12 @@ Run:  python -m db.setup
 import os
 from pathlib import Path
 
+import psycopg
+from langgraph.checkpoint.postgres import PostgresSaver
 from psycopg import sql
+from psycopg.rows import dict_row
 
-from db.conn import connect_admin, load_env
+from db.conn import admin_kwargs, connect_admin, load_env
 
 MIGRATIONS = Path(__file__).resolve().parent / "migrations"
 
@@ -23,17 +26,44 @@ def run() -> None:
             conn.execute("CREATE ROLE nexus_owner NOLOGIN NOSUPERUSER NOBYPASSRLS")
         if "nexus_app" not in existing:
             conn.execute("CREATE ROLE nexus_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
-        # Role passwords cannot be sent as query parameters, so the value is quoted safely instead.
+        if "nexus_checkpoint" not in existing:
+            conn.execute("CREATE ROLE nexus_checkpoint LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        if "nexus_auth" not in existing:
+            # Placeholder for the identity module (Phase 2). No login yet, and no rights on checkpoints.
+            conn.execute("CREATE ROLE nexus_auth NOLOGIN NOSUPERUSER NOBYPASSRLS")
+        conn.execute("ALTER ROLE nexus_checkpoint NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        conn.execute(
+            sql.SQL("ALTER ROLE nexus_checkpoint PASSWORD {}").format(
+                sql.Literal(os.environ["NEXUS_CHECKPOINT_PASSWORD"])
+            )
+        )
         # Re-assert the safe attributes on every run, in case someone changed them by hand.
+        # (Role passwords cannot be sent as query parameters, so the value is quoted safely instead.)
         conn.execute("ALTER ROLE nexus_app NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute(sql.SQL("ALTER ROLE nexus_app PASSWORD {}").format(sql.Literal(app_password)))
         conn.execute("CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION nexus_owner")
         conn.execute("GRANT USAGE ON SCHEMA app TO nexus_app")
         conn.execute("ALTER ROLE nexus_app SET search_path = app")
-        for path in sorted(MIGRATIONS.glob("*.sql")):
-            conn.execute("SET ROLE nexus_owner")
-            conn.execute(path.read_text(encoding="utf-8"))
-            conn.execute("RESET ROLE")
+        conn.execute("CREATE SCHEMA IF NOT EXISTS checkpoints AUTHORIZATION nexus_owner")
+        conn.execute("ALTER ROLE nexus_checkpoint SET search_path = checkpoints")
+        apply_sql(conn, "001_documents.sql")
+        create_checkpoint_tables()  # the saver's own migration, run by the owner, never by the service
+        apply_sql(conn, "002_checkpoints_security.sql")
+
+
+def apply_sql(conn, name: str) -> None:
+    conn.execute("SET ROLE nexus_owner")
+    conn.execute((MIGRATIONS / name).read_text(encoding="utf-8"))
+    conn.execute("RESET ROLE")
+
+
+def create_checkpoint_tables() -> None:
+    """Create the LangGraph checkpoint tables as nexus_owner, inside the checkpoints schema."""
+    # The saver wants prepare_threshold=0 and dict rows; autocommit lets it run its own migrations.
+    with psycopg.connect(**admin_kwargs(), autocommit=True, prepare_threshold=0, row_factory=dict_row) as conn:
+        conn.execute("SET ROLE nexus_owner")
+        conn.execute("SET search_path = checkpoints")
+        PostgresSaver(conn).setup()
 
 
 if __name__ == "__main__":

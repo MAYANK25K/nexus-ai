@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 
 import psycopg
+import psycopg.conninfo
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -18,16 +19,30 @@ def load_env(path: Path = ROOT / ".env") -> None:
             os.environ.setdefault(key.strip(), value.strip())
 
 
-def connect(user: str, password: str) -> psycopg.Connection:
+def kwargs_for(user: str, password: str) -> dict:
     load_env()
-    return psycopg.connect(
-        host=os.environ.get("POSTGRES_HOST", "127.0.0.1"),
-        port=int(os.environ.get("POSTGRES_PORT", "5433")),
-        dbname=os.environ.get("POSTGRES_DB", "nexus"),
-        user=user,
-        password=password,
-        connect_timeout=5,
-    )
+    return {
+        "host": os.environ.get("POSTGRES_HOST", "127.0.0.1"),
+        "port": int(os.environ.get("POSTGRES_PORT", "5433")),
+        "dbname": os.environ.get("POSTGRES_DB", "nexus"),
+        "user": user,
+        "password": password,
+        "connect_timeout": 5,
+    }
+
+
+def connect(user: str, password: str) -> psycopg.Connection:
+    return psycopg.connect(**kwargs_for(user, password))
+
+
+def conninfo_for(user: str, password: str) -> str:
+    """A connection string for pools (psycopg_pool wants a string)."""
+    return psycopg.conninfo.make_conninfo(**kwargs_for(user, password))
+
+
+def admin_kwargs() -> dict:
+    load_env()
+    return kwargs_for(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"])
 
 
 def connect_admin() -> psycopg.Connection:
