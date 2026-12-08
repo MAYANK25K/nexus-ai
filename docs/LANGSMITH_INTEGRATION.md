@@ -1,6 +1,6 @@
 # LangSmith Integration
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: Phase 1 Step 6 done: the spike results are recorded at the end, and the controls in layers 1 to 7 are implemented in `apps/api/nexus_api/observability/langsmith/` and tested against a fake endpoint. The real LangSmith service has not been contacted.
 
 ## Role
 LangSmith is the AI debugging and evaluation workspace for the engineering team. OpenTelemetry stays for system telemetry. PostgreSQL stays the business audit log. Tenants never get LangSmith access.
@@ -86,5 +86,24 @@ Hook coverage for errors and attachments; tracing_context behaviour with LangGra
 Checked by search on 6 Dec 2026: the two SDK advisories above (OSV and advisory mirrors), the retention tiers, automatic upgrades, dataset retention, the region list and the lack of region migration (LangChain documentation and knowledge base). CVE-2026-28277 was checked on 5 Dec against PyPI data.
 
 Still to prove against the pinned SDK in the Phase 1 spike: hook and anonymizer precedence, the 10-level walk, error and attachment handling, streaming events, and what the deletion job really removes.
+
+## Spike results (Phase 1, Step 6, langsmith 0.16.8, fake endpoint)
+
+What the tests proved (`tests/test_langsmith_privacy.py`, LS-01 to LS-04, 14 tests; each searches the bytes that left the application):
+
+| Question | Result |
+| --- | --- |
+| Do `hide_inputs`, `hide_outputs`, `hide_metadata` cover what we need? | They cover inputs, outputs and metadata only |
+| Are error messages covered? | **No.** An exception message was sent in clear text with the hooks on |
+| Are tags covered? | **No.** Tags were sent in clear text |
+| Are attachments covered? | **No.** Attachment bytes were sent in clear text |
+| Are run names covered? | **No.** The name is sent as given |
+| Does LangChain add other fields? | Yes: a `serialized` description of each component (prompt text, settings) |
+| Do streamed tokens leak? | Not in 0.16.8 in our tests, and we additionally keep only the event name and time |
+| What fixes the gaps? | `process_buffered_run_ops`, which sees every run just before it is sent. We keep an allowlist of run fields, clear tags and attachments, replace errors by a code, force plain names, and drop content if anything fails |
+| What does the code do besides? | Errors become codes before the SDK sees them; attachments are refused; only the observability module may import the SDK |
+
+Still open (not tested, needs the real service or the anonymizer): anonymizer precedence and its 10-level walk (we do not use the anonymizer; our own projection stops at 6 levels and drops the content), and what the deletion job removes. The real account, region (D-14) and retention are still to be confirmed before any opt-in.
+
 
 Correction: revision 4 removed PYSEC-2026-2582 as unmatched. It exists: it is an alias of CVE-2026-45134 (https://osv.dev/vulnerability/PYSEC-2026-2582).
