@@ -72,7 +72,7 @@ Exit, security criteria:
 - [ ] Lock files with hashes, pins from section B re-checked
 - [ ] CI runs Semgrep, Bandit, pip-audit, JavaScript audit, Gitleaks, Trivy and TRACE-01
 - [x] CKPT spike done on real PostgreSQL; D-01 outcome recorded (gateway design proven; fallback not needed)
-- [ ] Queue benchmark done (QUEUE-01 to 04); D-18 outcome recorded
+- [x] Queue benchmark done (QUEUE-01 to 04); D-18 outcome recorded (PostgreSQL queue; Redis and Celery not needed)
 - [ ] LangSmith spike answers the section C.1 questions
 - [ ] Backup, encrypted dump and restore test run on the development stack (OPS-01, OPS-02, OPS-06, OPS-07)
 - [ ] Alert channel exists and OPS-05 passes

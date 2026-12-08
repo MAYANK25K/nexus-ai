@@ -28,10 +28,16 @@ def run() -> None:
             conn.execute("CREATE ROLE nexus_app LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         if "nexus_checkpoint" not in existing:
             conn.execute("CREATE ROLE nexus_checkpoint LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        if "nexus_job_claim" not in existing:
+            conn.execute("CREATE ROLE nexus_job_claim LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         if "nexus_auth" not in existing:
             # Placeholder for the identity module (Phase 2). No login yet, and no rights on checkpoints.
             conn.execute("CREATE ROLE nexus_auth NOLOGIN NOSUPERUSER NOBYPASSRLS")
         conn.execute("ALTER ROLE nexus_checkpoint NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        conn.execute("ALTER ROLE nexus_job_claim NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        conn.execute(
+            sql.SQL("ALTER ROLE nexus_job_claim PASSWORD {}").format(sql.Literal(os.environ["NEXUS_JOB_CLAIM_PASSWORD"]))
+        )
         conn.execute(
             sql.SQL("ALTER ROLE nexus_checkpoint PASSWORD {}").format(
                 sql.Literal(os.environ["NEXUS_CHECKPOINT_PASSWORD"])
@@ -44,11 +50,14 @@ def run() -> None:
         conn.execute("CREATE SCHEMA IF NOT EXISTS app AUTHORIZATION nexus_owner")
         conn.execute("GRANT USAGE ON SCHEMA app TO nexus_app")
         conn.execute("ALTER ROLE nexus_app SET search_path = app")
+        conn.execute("GRANT USAGE ON SCHEMA app TO nexus_job_claim")
+        conn.execute("ALTER ROLE nexus_job_claim SET search_path = app")
         conn.execute("CREATE SCHEMA IF NOT EXISTS checkpoints AUTHORIZATION nexus_owner")
         conn.execute("ALTER ROLE nexus_checkpoint SET search_path = checkpoints")
         apply_sql(conn, "001_documents.sql")
         create_checkpoint_tables()  # the saver's own migration, run by the owner, never by the service
         apply_sql(conn, "002_checkpoints_security.sql")
+        apply_sql(conn, "003_jobs.sql")
 
 
 def apply_sql(conn, name: str) -> None:
