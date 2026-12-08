@@ -51,7 +51,7 @@ So the project needs **Python 3.11 or later**. These were the newest versions on
 | PYSEC-2026-2582 | **Corrected:** real; alias of CVE-2026-45134 (langsmith, fixed 0.8.0) |
 | CVE-2026-41182 | New here: streamed tokens bypassed LangSmith output redaction (fixed 0.7.31 in Python) |
 | LangSmith retention, upgrades, datasets, regions | Checked by search; confirm in the account before opt-in |
-| LangSmith hook behaviour | Open: Phase 1 spike |
+| LangSmith hook behaviour | Answered by the Phase 1 spike (see docs/LANGSMITH_INTEGRATION.md); deletion job and anonymizer still open |
 | OWASP LLM Top 10 2026 list (LLM01 to LLM10) | Confirmed against the official GenAI-Security-Project repository |
 | OWASP Agentic ASIxx, ASVS 5.0 chapter numbers, NIST CSF and AI RMF mappings | **Open.** Treat every identifier as a draft; close before Phase 1 exits |
 | CVE-2026-27794 and CVE-2026-48775 | Taken from the 5 Dec PyPI check; not re-checked. pip-audit is clean on the pins |
@@ -73,7 +73,7 @@ Exit, security criteria:
 - [ ] CI runs Semgrep, Bandit, pip-audit, JavaScript audit, Gitleaks, Trivy and TRACE-01
 - [x] CKPT spike done on real PostgreSQL; D-01 outcome recorded (gateway design proven; fallback not needed)
 - [x] Queue benchmark done (QUEUE-01 to 04); D-18 outcome recorded (PostgreSQL queue; Redis and Celery not needed)
-- [ ] LangSmith spike answers the section C.1 questions
+- [x] LangSmith spike answers the section C.1 questions (hooks, errors, attachments, streaming); anonymizer and deletion job remain open
 - [ ] Backup, encrypted dump and restore test run on the development stack (OPS-01, OPS-02, OPS-06, OPS-07)
 - [ ] Alert channel exists and OPS-05 passes
 - [ ] CODEOWNERS and `docs/OWNERS.md` exist (OPS-04)
