@@ -69,7 +69,7 @@ jobs:
       - name: PostgreSQL 16 client tools (pg_dump must match the server version)
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client-16
       - name: RLS, CKPT, QUEUE and OPS-01/02/06/07 against a real PostgreSQL
-        run: python -m pytest -q tests/test_rls_db.py tests/test_checkpoints.py tests/test_job_queue.py tests/test_ops_backup.py tests/test_identity_db.py
+        run: python -m pytest -q tests/test_rls_db.py tests/test_checkpoints.py tests/test_job_queue.py tests/test_ops_backup.py tests/test_identity_db.py tests/test_sessions_db.py
 
   code-scan:
     name: bandit + semgrep
