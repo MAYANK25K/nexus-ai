@@ -1,0 +1,158 @@
+"""Sessions and one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 at the service level).
+
+A session or token is a random 256-bit string given to the caller ONCE. The database keeps only its SHA-256.
+The role is read from memberships on every request, so a role change takes effect at once.
+"""
+import hashlib
+import secrets
+import uuid
+from dataclasses import dataclass
+
+from nexus_api.identity import passwords
+from nexus_api.identity.service import FAILED, ROLES, IdentityError, IdentityService, normalize_email
+
+SESSION_ABSOLUTE_HOURS = 12
+SESSION_IDLE_MINUTES = 30
+RESET_TOKEN_MINUTES = 30
+
+
+@dataclass(frozen=True)
+class SessionInfo:
+    session_id: uuid.UUID
+    user_id: uuid.UUID
+    tenant_id: uuid.UUID
+    role: str
+
+
+def new_secret() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def digest(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class SessionService(IdentityService):
+    # ---- sessions -------------------------------------------------------------------------------------------
+    def create_session(self, user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
+        """Always a NEW session (SESS-01: never reuse an id across login)."""
+        raw = new_secret()
+        with self._conn() as c:
+            ok = c.execute("SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id JOIN tenants t ON t.id = m.tenant_id "
+                           "WHERE m.user_id = %s AND m.tenant_id = %s AND u.status = 'active' AND t.status = 'active'",
+                           (user_id, tenant_id)).fetchone()
+            if not ok:
+                raise IdentityError("NOT_A_MEMBER")
+            c.execute("INSERT INTO sessions (user_id, tenant_id, token_hash, expires_at) "
+                      "VALUES (%s, %s, %s, now() + make_interval(hours => %s))", (user_id, tenant_id, digest(raw), SESSION_ABSOLUTE_HOURS))
+        return raw
+
+    def validate(self, raw: str) -> SessionInfo | None:
+        """None for anything wrong: unknown, revoked, expired, idle, disabled user, suspended tenant, lost membership."""
+        if not isinstance(raw, str) or not (20 <= len(raw) <= 200):
+            return None
+        with self._conn() as c:
+            row = c.execute(
+                "SELECT s.id, s.user_id, s.tenant_id, m.role FROM sessions s "
+                "JOIN users u ON u.id = s.user_id AND u.status = 'active' "
+                "JOIN tenants t ON t.id = s.tenant_id AND t.status = 'active' "
+                "JOIN memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id "
+                "WHERE s.token_hash = %s AND s.revoked_at IS NULL AND s.expires_at > now() "
+                "AND s.last_seen_at > now() - make_interval(mins => %s)", (digest(raw), SESSION_IDLE_MINUTES)).fetchone()
+            if not row:
+                return None
+            c.execute("UPDATE sessions SET last_seen_at = now() WHERE id = %s", (row[0],))
+            return SessionInfo(*row)
+
+    def revoke(self, raw: str, reason: str = "LOGOUT") -> bool:
+        with self._conn() as c:
+            return c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE token_hash = %s AND revoked_at IS NULL",
+                             (reason, digest(raw))).rowcount == 1
+
+    def revoke_all_for_user(self, user_id: uuid.UUID, reason: str, tenant_id: uuid.UUID | None = None) -> int:
+        with self._conn() as c:
+            return c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE user_id = %s AND revoked_at IS NULL "
+                             "AND (%s::uuid IS NULL OR tenant_id = %s::uuid)", (reason, user_id, tenant_id, tenant_id)).rowcount
+
+    def rotate(self, raw: str, reason: str = "ROTATED") -> str:
+        """Revoke this session and hand out a new one for the same user and tenant (SESS-01)."""
+        info = self.validate(raw)
+        if info is None:
+            raise IdentityError("SESSION_INVALID")
+        self.revoke(raw, reason)
+        return self.create_session(info.user_id, info.tenant_id)
+
+    def disable_user(self, user_id: uuid.UUID) -> None:
+        super().disable_user(user_id)
+        self.revoke_all_for_user(user_id, "USER_DISABLED")
+
+    # ---- changes that must rotate or revoke ---------------------------------------------------------------
+    def change_password(self, raw: str, old_password: str, new_password: str) -> str:
+        """Verify the old password, set the new one, revoke ALL sessions, return a fresh session for the caller."""
+        info = self.validate(raw)
+        if info is None:
+            raise IdentityError("SESSION_INVALID")
+        passwords.check_policy(new_password)
+        with self._conn() as c:
+            stored = c.execute("SELECT password_hash FROM users WHERE id = %s", (info.user_id,)).fetchone()[0]
+            if not passwords.verify_password(stored, old_password):
+                raise IdentityError(FAILED.code)
+            c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (passwords.hash_password(new_password), info.user_id))
+        self.revoke_all_for_user(info.user_id, "PASSWORD_CHANGED")
+        return self.create_session(info.user_id, info.tenant_id)
+
+    def set_role(self, actor_session: str, target_user_id: uuid.UUID, role: str) -> None:
+        """Only an ORG_ADMIN of the same tenant, never on themselves (AUTHZ-02). The target's sessions are revoked (SESS-01)."""
+        actor = self.validate(actor_session)
+        if actor is None:
+            raise IdentityError("SESSION_INVALID")
+        if actor.role != "ORG_ADMIN" or actor.user_id == target_user_id:
+            raise IdentityError("FORBIDDEN")
+        if role not in ROLES:
+            raise IdentityError("ROLE_INVALID")
+        with self._conn() as c:
+            changed = c.execute("UPDATE memberships SET role = %s WHERE tenant_id = %s AND user_id = %s",
+                                (role, actor.tenant_id, target_user_id)).rowcount
+        if changed != 1:
+            raise IdentityError("NOT_A_MEMBER")  # same code whether the user exists elsewhere or not
+        self.revoke_all_for_user(target_user_id, "ROLE_CHANGED", actor.tenant_id)
+
+    # ---- one-time tokens (AUTH-01) -------------------------------------------------------------------------
+    def issue_token(self, purpose: str, user_id: uuid.UUID, minutes: int = RESET_TOKEN_MINUTES) -> str:
+        raw = new_secret()
+        with self._conn() as c, c.transaction():
+            # a new token of the same purpose cancels the older unused ones
+            c.execute("UPDATE auth_tokens SET used_at = now() WHERE user_id = %s AND purpose = %s AND used_at IS NULL", (user_id, purpose))
+            c.execute("INSERT INTO auth_tokens (purpose, user_id, token_hash, expires_at) VALUES (%s, %s, %s, now() + make_interval(mins => %s))",
+                      (purpose, user_id, digest(raw), minutes))
+        return raw
+
+    def consume_token(self, purpose: str, raw: str) -> uuid.UUID | None:
+        """Single use: the UPDATE succeeds for exactly one caller even if two arrive together."""
+        if not isinstance(raw, str) or not (20 <= len(raw) <= 200):
+            return None
+        with self._conn() as c:
+            row = c.execute("UPDATE auth_tokens SET used_at = now() WHERE token_hash = %s AND purpose = %s AND used_at IS NULL "
+                            "AND expires_at > now() RETURNING user_id", (digest(raw), purpose)).fetchone()
+        return row[0] if row else None
+
+    def request_reset(self, email: str) -> str | None:
+        """Returns a token for the mail sender, or None. The HTTP layer must answer identically either way (AUTH-02)."""
+        try:
+            email = normalize_email(email)
+        except IdentityError:
+            return None
+        with self._conn() as c:
+            row = c.execute("SELECT id FROM users WHERE email = %s AND status = 'active'", (email,)).fetchone()
+        return self.issue_token("RESET", row[0]) if row else None
+
+    def reset_password(self, raw_token: str, new_password: str) -> bool:
+        passwords.check_policy(new_password)  # checked first, so a weak password does not burn the token
+        user_id = self.consume_token("RESET", raw_token)
+        if user_id is None:
+            return False
+        with self._conn() as c:
+            c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (passwords.hash_password(new_password), user_id))
+        self.revoke_all_for_user(user_id, "PASSWORD_RESET")
+        return True
+
