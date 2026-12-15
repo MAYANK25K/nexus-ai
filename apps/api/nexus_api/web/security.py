@@ -1,9 +1,16 @@
-"""Browser-facing protections: session cookie, CSRF token plus Origin check (WEB-01), security headers (WEB-03)."""
+"""Browser-facing protections: session cookie, CSRF token plus Origin check (WEB-01), security headers (WEB-03).
+
+The plain HTML screens live under PAGE_PREFIX (web/screens.py, decision D-34). Their forms cannot set a header, so for
+those paths the CSRF token may also come from the form field `csrf_token`; the Origin check is the same. Pages get
+their own Content-Security-Policy (PAGE_CSP: one first-party stylesheet and same-origin form posts, no script at all)
+and Referrer-Policy same-origin, because with no-referrer browsers send `Origin: null` on a same-origin form POST.
+"""
 import hashlib
 import hmac
 import os
 import re
 from dataclasses import dataclass
+from urllib.parse import parse_qs
 
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -14,7 +21,11 @@ SESSION_COOKIE = "__Host-nexus_session"  # __Host-: Secure, Path=/, no Domain, s
 CSRF_HEADER = "X-CSRF-Token"
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # These act WITHOUT the current session (a stale cookie may be present), so they need the Origin check only.
-NO_SESSION_PATHS = {"/auth/login", "/auth/password/reset/request", "/auth/password/reset/confirm"}
+NO_SESSION_PATHS = {"/auth/login", "/auth/password/reset/request", "/auth/password/reset/confirm", "/ui/login"}
+PAGE_PREFIX = "/ui/"
+CSRF_FIELD = "csrf_token"
+FORM_TYPE = "application/x-www-form-urlencoded"
+MAX_FORM_BYTES = 64 * 1024  # the largest form (an incident) is far below this
 # https with any host, or plain http only for this computer during development
 ORIGIN = re.compile(r"^(https://[a-z0-9.-]+(:\d{1,5})?|http://(localhost|127\.0\.0\.1)(:\d{1,5})?)$")
 
@@ -30,6 +41,23 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     "Cache-Control": "no-store",
 }
+# Pages: no script anywhere, styles only from our own stylesheet, forms only to this origin, never framed.
+PAGE_CSP = ("default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; "
+            "base-uri 'none'")
+PAGE_HEADERS = {**SECURITY_HEADERS, "Content-Security-Policy": PAGE_CSP, "Referrer-Policy": "same-origin"}
+
+
+def is_page(path: str) -> bool:
+    return path.startswith(PAGE_PREFIX) or path == PAGE_PREFIX.rstrip("/")
+
+
+def form_value(body: bytes, name: str) -> str:
+    """The first value of `name` in a urlencoded body, or "" (never raises)."""
+    try:
+        values = parse_qs(body.decode("utf-8"), keep_blank_values=True, max_num_fields=50, strict_parsing=False)
+    except (UnicodeDecodeError, ValueError):
+        return ""
+    return values.get(name, [""])[0]
 
 
 @dataclass(frozen=True)
@@ -73,7 +101,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         super().__init__(app)
         self.settings = settings
 
-    def _csrf_ok(self, request) -> bool:
+    async def _csrf_ok(self, request) -> bool:
         if request.method not in UNSAFE_METHODS:
             return True
         if request.headers.get("origin") != self.settings.origin:
@@ -82,13 +110,25 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         if session is None or request.url.path in NO_SESSION_PATHS:
             return True  # nothing to ride on (login, reset); Origin was checked
         sent = request.headers.get(CSRF_HEADER, "")
+        if not sent and is_page(request.url.path) and \
+                request.headers.get("content-type", "").split(";")[0].strip().lower() == FORM_TYPE:
+            sent = form_value(await request.body(), CSRF_FIELD)  # size checked in dispatch before this read
         return hmac.compare_digest(sent, csrf_token(self.settings, session))
 
     async def dispatch(self, request, call_next):
-        if self._csrf_ok(request):
+        page = is_page(request.url.path)
+        too_big = page and request.method in UNSAFE_METHODS and not _length_ok(request.headers.get("content-length"))
+        if too_big:
+            response = JSONResponse({"code": "FORM_TOO_LARGE"}, status_code=413)
+        elif await self._csrf_ok(request):
             response = await call_next(request)
         else:
             response = JSONResponse({"code": "CSRF_FAILED"}, status_code=403)
-        for name, value in SECURITY_HEADERS.items():
+        for name, value in (PAGE_HEADERS if page else SECURITY_HEADERS).items():
             response.headers[name] = value
         return response
+
+
+def _length_ok(value: str | None) -> bool:
+    """Page forms must declare their size (browsers always do) and stay under MAX_FORM_BYTES."""
+    return value is not None and value.isdigit() and int(value) <= MAX_FORM_BYTES

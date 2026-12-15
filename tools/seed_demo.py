@@ -9,7 +9,8 @@ the approved payments-api runbook (tools/seed_runbook.py), with every member in 
 Passwords: the ones given on the command line, or a new random one per NEW account, printed once here. They belong to
 the demo accounts only. This tool never reads or prints anything from .env except the database and audit settings it
 needs to connect. An account that already exists keeps its password and its role (printed as "unchanged").
-Every account must enrol TOTP at its first sign-in (POST /auth/mfa/enroll/begin, then /confirm).
+Every account must enrol TOTP at its first sign-in: on the sign-in page /ui/login (the screens), or through the API
+(POST /auth/mfa/enroll/begin, then /confirm).
 
 Connects as nexus_auth (accounts) and nexus_app (department and runbook): NEXUS_AUTH_PASSWORD, NEXUS_APP_PASSWORD.
 """

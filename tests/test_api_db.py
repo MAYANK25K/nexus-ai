@@ -4,6 +4,7 @@ Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI
 """
 import base64
 import os
+import re
 import secrets
 import time
 import uuid
@@ -53,6 +54,24 @@ GOLDEN_ROUTES = {
     ("POST", "/documents/{doc_id}/upload"): "document.manage",  # then the document's department
     ("POST", "/document-versions/{version_id}/approve"): "document.manage",  # then fresh MFA, not the author
     ("POST", "/knowledge/search"): "knowledge.read",
+    # HTML screens (Phase 6, D-34; tests/test_screens_db.py)
+    ("GET", "/ui/static/app.css"): PUBLIC,
+    ("GET", "/ui/login"): PUBLIC,
+    ("POST", "/ui/login"): PUBLIC,
+    ("POST", "/ui/logout"): AUTHENTICATED,
+    ("GET", "/ui/mfa"): AUTHENTICATED,
+    ("POST", "/ui/mfa"): AUTHENTICATED,
+    ("POST", "/ui/mfa/enroll"): AUTHENTICATED,
+    ("POST", "/ui/mfa/enroll/confirm"): AUTHENTICATED,
+    ("GET", "/ui/"): AUTHENTICATED,
+    ("GET", "/ui/incidents/new"): "incident.report",
+    ("POST", "/ui/incidents"): "incident.report",
+    ("GET", "/ui/incidents"): "incident.read_own",
+    ("GET", "/ui/incidents/{incident_id}"): "incident.read_own",
+    ("POST", "/ui/incidents/{incident_id}/investigate"): "incident.investigate",
+    ("POST", "/ui/incidents/{incident_id}/request-action"): "action.request",
+    ("POST", "/ui/incidents/{incident_id}/decision"): "incident.read",  # then a fresh TOTP and the decide permission
+    ("GET", "/ui/approvals"): "incident.read",
 }
 # A request for each route that is valid apart from access, so an allowed caller gets past the policy.
 SAMPLE = {
@@ -73,7 +92,21 @@ SAMPLE = {
     "/documents": {"department_id": str(uuid.uuid4()), "title": "Matrix document"},
     "/documents/{doc_id}/upload": None, "/document-versions/{version_id}/approve": None,
     "/knowledge/search": {"query": "restart payments-api"},
+    # pages take forms; the matrix sends these as JSON, which a page reads as an empty form (access is all it tests)
+    "/ui/static/app.css": None, "/ui/login": None, "/ui/logout": None, "/ui/mfa": None, "/ui/mfa/enroll": None,
+    "/ui/mfa/enroll/confirm": None, "/ui/": None, "/ui/incidents/new": None, "/ui/incidents": None,
+    "/ui/incidents/{incident_id}": None, "/ui/incidents/{incident_id}/investigate": None,
+    "/ui/incidents/{incident_id}/request-action": None, "/ui/incidents/{incident_id}/decision": None,
+    "/ui/approvals": None,
 }
+
+
+def code_of(r):
+    """The stable error code of a JSON answer, or of an HTML page (shown as text in #error-code)."""
+    if r.headers.get("content-type", "").startswith("application/json"):
+        return r.json().get("code") if isinstance(r.json(), dict) else None
+    found = re.search(r'id="error-code">([A-Z0-9_]+)<', r.text)
+    return found.group(1) if found else None
 
 
 class Clock:
@@ -389,7 +422,7 @@ def test_authz01_without_a_session_every_non_public_route_answers_401(w):
     for (method, path), p in GOLDEN_ROUTES.items():
         if p != PUBLIC:
             r = _call(b, method, path)
-            assert (r.status_code, r.json()) == (401, {"code": "SESSION_INVALID"}), (method, path)
+            assert (r.status_code, code_of(r)) == (401, "SESSION_INVALID"), (method, path)
 
 
 def test_authz01_permission_matrix_every_permission_route_against_every_role(w):
@@ -404,10 +437,10 @@ def test_authz01_permission_matrix_every_permission_route_against_every_role(w):
             if allowed:
                 assert r.status_code not in (401, 403), (role, path, r.text)
             else:
-                assert (r.status_code, r.json()) == (403, {"code": "FORBIDDEN"}), (role, path)
+                assert (r.status_code, code_of(r)) == (403, "FORBIDDEN"), (role, path)
             r = _call(without_mfa, method, path)
             if allowed and permissions.requires_mfa(p):
-                assert (r.status_code, r.json()) == (403, {"code": "MFA_REQUIRED"}), (role, path)
+                assert (r.status_code, code_of(r)) == (403, "MFA_REQUIRED"), (role, path)
             elif not allowed:
                 assert r.status_code == 403, (role, path)
 
