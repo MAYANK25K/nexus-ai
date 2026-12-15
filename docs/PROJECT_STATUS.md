@@ -15,16 +15,17 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | LangSmith privacy: allowlist projection, buffered-op scrub, fail closed | LS-01 to LS-06 | https://github.com/MAYANK25K/nexus-ai/pull/7 |
 | Encrypted backup, restore drill, alert channel, CODEOWNERS | OPS-01, 02, 04, 05, 06, 07 | https://github.com/MAYANK25K/nexus-ai/pull/8 |
 
-## What is implemented (Phase 2, service level, no HTTP layer yet)
+## What is implemented (Phase 2)
 | Control | Tests | Evidence |
 |---|---|---|
 | Users, tenants, memberships, Argon2id login with no account enumeration | AUTH-02 | https://github.com/MAYANK25K/nexus-ai/pull/10 |
 | Sessions and one-time tokens stored as hashes, rotation, revocation, no self role change | AUTH-01, SESS-01, SESS-02, AUTHZ-02 | https://github.com/MAYANK25K/nexus-ai/pull/11 |
 | TOTP MFA (secret encrypted outside the database), single-use codes and recovery codes, MFA by permission flag | MFA-01, 02, 03, 04, 09, AUTH-03; MFA-07 at service level | https://github.com/MAYANK25K/nexus-ai/pull/12 |
+| HTTP API: login, MFA, password, role change and a tenant-scoped document read; __Host- cookie, CSRF token plus Origin check, security headers, rate limit by account, IP and user, every route against every role | AUTH-04, AUTHZ-01, AUTHZ-03, RLS-API, WEB-01, WEB-03 | https://github.com/MAYANK25K/nexus-ai/pull/15 |
 | Unpatched orjson removed from the lock (LangChain moved to meteorjson), decision D-22 | pip-audit, supply chain checks | https://github.com/MAYANK25K/nexus-ai/pull/13 |
 
 ## Not implemented yet (do not rely on these)
-- HTTP endpoints, rate limits (AUTH-04), permission matrix tests (AUTHZ-01, 03), web headers: step 2.4. No user can sign in over HTTP yet.
+- Reauthentication within 5 minutes for sensitive admin actions (second half of AUTHZ-02). Reset mail is discarded until a mail sender exists.
 - MFA reset, fresh MFA for approvals, sole-admin reset (MFA-05, 06, 08). Notifications are recorded in `identity_events` but not sent.
 - Audit chain (step 2.5).
 - Agents, knowledge base, approvals, frontend portals (Phases 3 to 8).
@@ -35,6 +36,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 - Backup contact person is not named (release blocker for later phases, see docs/OWNERS.md).
 
 ## Known weaknesses
+- The rate limit is a fixed 5 failures per 15 minutes with no increasing delay, and a burst of parallel requests can get a few attempts past it. The client IP is the TCP peer; proxy headers are not trusted yet (Phase 9).
 - A user who never enrolled TOTP can enroll it with only a password session; for a newly promoted user a stolen password is then enough. Decide a stronger enrollment rule before Phase 2b.
 - meteorjson 3.13.0 (via LangChain) has two open advisories of its own and maintenance ends 31 May 2027 (D-22).
 - The permission catalog is Python code, not the `permissions` table described in SECURITY_ARCHITECTURE.md.
@@ -45,7 +47,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 See PHASE0_REVIEW_CHECKLIST.md, sections C and E.
 
 ## Next
-Phase 2 step 2.4: FastAPI app and endpoints, rate limit by account and IP (AUTH-04), permission matrix tests (AUTHZ-01, 03), web security headers.
+Phase 2 step 2.5: audit chain (AUD-01 to 06, 09, 10).
 
 ## Log
 - 5 Dec 2026: Revision 3 written from the seven requested refinements.
@@ -53,3 +55,4 @@ Phase 2 step 2.4: FastAPI app and endpoints, rate limit by account and IP (AUTH-
 - 6 Dec 2026: Revision 5. Build plan written. Checkpoint feasibility run on PostgreSQL 16.
 - 7 to 8 Dec 2026: Phase 1 built in eight steps (foundation, CI, roles and RLS, checkpoint gateway, job queue, LangSmith privacy, backups and alerts, this status page). Tagged v0.1.0.
 - 8 to 15 Dec 2026: Phase 2 steps 2.1 to 2.3 (identity core, sessions, TOTP MFA) and the orjson dependency fix.
+- 15 Dec 2026: Phase 2 step 2.4, the HTTP API.
