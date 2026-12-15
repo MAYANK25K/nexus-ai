@@ -23,13 +23,14 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | TOTP MFA (secret encrypted outside the database), single-use codes and recovery codes, MFA by permission flag | MFA-01, 02, 03, 04, 09, AUTH-03; MFA-07 at service level | https://github.com/MAYANK25K/nexus-ai/pull/12 |
 | HTTP API: login, MFA, password, role change and a tenant-scoped document read; __Host- cookie, CSRF token plus Origin check, security headers, rate limit by account, IP and user, every route against every role | AUTH-04, AUTHZ-01, AUTHZ-03, RLS-API, WEB-01, WEB-03 | https://github.com/MAYANK25K/nexus-ai/pull/15 |
 | Unpatched orjson removed from the lock (LangChain moved to meteorjson), decision D-22 | pip-audit, supply chain checks | https://github.com/MAYANK25K/nexus-ai/pull/13 |
+| Tamper-evident audit chain per tenant plus a platform chain (SHA-256 and HMAC links, insert-only, verifier with SEV1 alert) | AUD-01 to 06, 09, 10 | https://github.com/MAYANK25K/nexus-ai/pull/17 |
+| Delayed MFA reset (24 h, cancellable, notified), platform reset for a sole Org Admin with two confirmations, fresh password and MFA within 5 minutes for sensitive admin actions | MFA-05, MFA-08, AUTHZ-02 | https://github.com/MAYANK25K/nexus-ai/pull/18 |
 
 ## Not implemented yet (do not rely on these)
-- Reauthentication within 5 minutes for sensitive admin actions (second half of AUTHZ-02). Reset mail is discarded until a mail sender exists.
-- MFA reset, fresh MFA for approvals, sole-admin reset (MFA-05, 06, 08). Notifications are recorded in `identity_events` but not sent.
-- Audit chain (step 2.5).
-- Agents, knowledge base, approvals, frontend portals (Phases 3 to 8).
-- Audit chain and independent verifier.
+- Fresh MFA for high and critical approvals (MFA-06, Phase 2b). Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
+- Completing due MFA resets needs a scheduler; the worker does not run it yet (Phase 2b).
+- Audit anchoring outside the database (AUD-12) and the standalone verifier for auditors (Phase 7).
+- Agents, knowledge base, approvals, frontend portals (Phases 2b to 8).
 - Independent backup storage with object lock (decision D-13 is open). Dev backups are a local folder.
 - Real alert delivery is untested until a GitHub token and SMTP settings are supplied.
 - Required code-owner review is a repository setting, not yet turned on; with one developer it cannot be a second reviewer.
@@ -47,7 +48,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 See PHASE0_REVIEW_CHECKLIST.md, sections C and E.
 
 ## Next
-Phase 2 step 2.5: audit chain (AUD-01 to 06, 09, 10).
+Phase 2b vertical slice. Built in parallel worktrees: tool gateway (TOOL-01, 03), approvals core (APR, MFA-06), audit anchor (AUD-12), and Phase 3 groundwork for safe uploads (FILE-01, 02); then execution and the end-to-end slice (SLICE-01 to 03).
 
 ## Log
 - 5 Dec 2026: Revision 3 written from the seven requested refinements.
@@ -56,3 +57,4 @@ Phase 2 step 2.5: audit chain (AUD-01 to 06, 09, 10).
 - 7 to 8 Dec 2026: Phase 1 built in eight steps (foundation, CI, roles and RLS, checkpoint gateway, job queue, LangSmith privacy, backups and alerts, this status page). Tagged v0.1.0.
 - 8 to 15 Dec 2026: Phase 2 steps 2.1 to 2.3 (identity core, sessions, TOTP MFA) and the orjson dependency fix.
 - 15 Dec 2026: Phase 2 step 2.4, the HTTP API.
+- 15 Dec 2026: Phase 2 steps 2.5 (audit chain) and 2.6 (MFA reset, reauthentication). Phase 2 exit gate met; tagged v0.2.0.
