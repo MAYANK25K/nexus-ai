@@ -77,6 +77,8 @@ def run() -> None:
         apply_sql(conn, "008_audit.sql")
         apply_sql(conn, "009_mfa_reset.sql")
         apply_sql(conn, "010_tool_calls.sql")
+        apply_sql(conn, "011_approvals.sql")
+        apply_sql(conn, "012_audit_anchor.sql")
 
 
 def apply_sql(conn, name: str) -> None:
