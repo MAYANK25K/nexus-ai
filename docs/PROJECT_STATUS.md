@@ -35,9 +35,14 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Safe upload intake (type by content, size, archive bomb and path tricks) and parsing in a subprocess with timeout; failures stay quarantined | FILE-01, FILE-02 | https://github.com/MAYANK25K/nexus-ai/pull/20 |
 | Execution: one execution per approval, queued in the same transaction as the approval is used; the worker rechecks the tenant and the approval, pauses high-risk work while anchors fail, never retries an unknown result, and a reconciler settles unknown results | APR-04, APR-09, APR-10, RLS-WORKER | https://github.com/MAYANK25K/nexus-ai/pull/28 |
 | Knowledge retrieval: departments, approved document versions only, hybrid search with citations, department isolation in row security, in the search query and in Python; downloads recheck permission and department; one seeded runbook | RAG-01, RAG-02, RAG-03 | https://github.com/MAYANK25K/nexus-ai/pull/29 |
+| Scheduler: one process (or a thread of the dev API) runs the execution worker, the reconciler, due MFA resets, approval expiry and the hourly anchor; one failing job never stops the others | Scheduler tests; supports APR-02, AUD-12, MFA-05 | https://github.com/MAYANK25K/nexus-ai/pull/31 |
+| End-to-end slice: an employee reports, a fake model routes, the investigation agent checks the service and cites the runbook, an operator requests the restart, a manager approves with fresh MFA, the worker restarts and verifies, every step is audited; incident text cannot change tools, target or risk | SLICE-01, SLICE-02, SLICE-03 | https://github.com/MAYANK25K/nexus-ai/pull/32 |
+| Demo process: `python -m nexus_api.web` runs the scheduler in the same process, so an approved restart reaches VERIFIED by itself | Slice demo test | https://github.com/MAYANK25K/nexus-ai/pull/33 |
 
 ## Not implemented yet (do not rely on these)
-- End-to-end slice (SLICE-01 to 03) and the scheduler process: in progress (wave 3).
+- Phase 2b review and its open items: docs/PHASE_2B_REVIEW.md.
+- The fake model is not AI: it always routes to investigation, and the operator names the service and environment.
+- No cancel, no "request changes", no screen to resolve UNKNOWN (Phase 5); no screens at all yet (Phase 6).
 - Unknown executions the reconciler cannot settle are only audited; no alert and no screen to resolve them (Phase 5). The service being restarted is still the simulation.
 - Search uses an offline word-hash embedder; no real embedding model is chosen. Searches are not audited yet; downloads and approvals are.
 - Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
