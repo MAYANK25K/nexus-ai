@@ -50,7 +50,7 @@ SELECT set_config('app.tenant_id', $1, true);
 - Vector search starts as exact search inside the filtered set. An approximate index is added only after recall under filtering is measured.
 
 ## LangGraph checkpoints (Decision D-01: decided, with a proof gate)
-Facts checked in the pinned source (langgraph 1.2.25, langgraph-checkpoint 4.3.2, langgraph-checkpoint-postgres 3.2.1): the saver creates four tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`); the three data tables have a `thread_id TEXT` column and no tenant column; `PostgresSaver.from_conn_string` opens its connection with `autocommit=True`; `LANGGRAPH_STRICT_MSGPACK` exists and defaults to false; `JsonPlusSerializer` defaults to `pickle_fallback=False`.
+Facts checked in the pinned source (langgraph 1.2.25, langgraph-checkpoint 4.3.2, langgraph-checkpoint-postgres 3.2.1, re-checked on 3.3.0 for decision D-22): the saver creates four tables (`checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes`); the three data tables have a `thread_id TEXT` column and no tenant column; `PostgresSaver.from_conn_string` opens its connection with `autocommit=True`; `LANGGRAPH_STRICT_MSGPACK` exists and defaults to false; `JsonPlusSerializer` defaults to `pickle_fallback=False`.
 
 Because autocommit connections cannot hold transaction-local context, the design does not depend on it. Layers, all required:
 1. **One door.** `CheckpointGateway` is the only module that imports the saver. It loads the conversation under row security, then builds the thread ID itself as `{tenant_id}:{conversation_id}`. Callers never supply a thread ID. A static test fails if any other module imports the saver.
