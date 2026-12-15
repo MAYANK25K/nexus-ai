@@ -26,11 +26,22 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Tamper-evident audit chain per tenant plus a platform chain (SHA-256 and HMAC links, insert-only, verifier with SEV1 alert) | AUD-01 to 06, 09, 10 | https://github.com/MAYANK25K/nexus-ai/pull/17 |
 | Delayed MFA reset (24 h, cancellable, notified), platform reset for a sole Org Admin with two confirmations, fresh password and MFA within 5 minutes for sensitive admin actions | MFA-05, MFA-08, AUTHZ-02 | https://github.com/MAYANK25K/nexus-ai/pull/18 |
 
+## What is implemented (Phase 2b, wave 1, and Phase 3 groundwork)
+| Control | Tests | Evidence |
+|---|---|---|
+| Audit anchor writer: chain heads written outside the database; a failed write is audited, alerted, retried and marks the hour unanchored; after 6 hours high and critical executions pause until a success | AUD-12 | https://github.com/MAYANK25K/nexus-ai/pull/23 |
+| Approvals core: hash bound to tenant, id, expiry and action; expiry; one decision wins; single use; no self-approval; role per environment; cross-tenant NOT_FOUND with audit; changed arguments need a new approval; fresh TOTP for high and critical | APR-01, 02, 03, 05, 06, 07, 08, 11, 12, MFA-06 | https://github.com/MAYANK25K/nexus-ai/pull/25 |
+| Tool gateway: strict argument and output models, agent allowlist plus user permission, every call and denial audited, action tools only propose; simulated MCP server (labelled) | TOOL-01, TOOL-03 | https://github.com/MAYANK25K/nexus-ai/pull/22 |
+| Safe upload intake (type by content, size, archive bomb and path tricks) and parsing in a subprocess with timeout; failures stay quarantined | FILE-01, FILE-02 | https://github.com/MAYANK25K/nexus-ai/pull/20 |
+
 ## Not implemented yet (do not rely on these)
-- Fresh MFA for high and critical approvals (MFA-06, Phase 2b). Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
-- Completing due MFA resets needs a scheduler; the worker does not run it yet (Phase 2b).
-- Audit anchoring outside the database (AUD-12) and the standalone verifier for auditors (Phase 7).
-- Agents, knowledge base, approvals, frontend portals (Phases 2b to 8).
+- Execution worker and outbox (APR-04, 09, 10, RLS-WORKER) and knowledge retrieval (RAG-01 to 03): in progress (wave 2). The end-to-end slice (SLICE-01 to 03) follows.
+- Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
+- Completing due MFA resets needs a scheduler; nothing runs it yet.
+- Anchors are local, unsigned and not yet compared with the database (AUD-07, D-13); the standalone verifier for auditors is Phase 7.
+- Tool timeouts, rate limits, circuit breaker and budgets (TOOL-02, 04, Phase 4). PDF parsing (uploads refuse PDF as UNSUPPORTED_YET). The parser has a timeout but is not a real sandbox.
+- Requests are marked EXPIRED only when someone acts on them; no sweeper.
+- Real agents, screens, evaluation (Phases 4 to 8; see docs/MVP_SCOPE.md for what is in the MVP).
 - Independent backup storage with object lock (decision D-13 is open). Dev backups are a local folder.
 - Real alert delivery is untested until a GitHub token and SMTP settings are supplied.
 - Required code-owner review is a repository setting, not yet turned on; with one developer it cannot be a second reviewer.
