@@ -23,9 +23,13 @@ GOOD = {"service": "payments-api", "environment": "PRODUCTION"}
 class ListRecorder:
     def __init__(self):
         self.records = []
+        self.breaker = []
 
     def record(self, rec):
         self.records.append(rec)
+
+    def record_breaker(self, tenant_id, tool, state, actor_id, correlation_id):
+        self.breaker.append((tenant_id, tool, state))
 
 
 def session(role="IT_OPERATOR", mfa=False):

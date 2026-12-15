@@ -128,6 +128,7 @@ def run_json(view: RunView, full: bool) -> dict:
     out.update({
         "run_id": str(view.run_id), "route": view.route, "service": view.service, "environment": view.environment,
         "observed_state": view.observed_state, "recommendation": view.recommendation,
+        "stop_code": view.stop_code,
         "citations": [str(c) for c in view.citations],
         "approval": None if view.approval_id is None else {
             "id": str(view.approval_id), "status": view.approval_status, "risk": view.risk,

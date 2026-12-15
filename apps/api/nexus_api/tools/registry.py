@@ -59,6 +59,31 @@ class Plan:
 
 
 @dataclass(frozen=True)
+class ToolLimits:
+    """Per-tool safety limits (TOOL-02). Safe defaults; a tool may set its own. Enforced by the gateway, per process.
+
+    timeout_seconds: a READ handler gets this long; after that the call is TOOL_TIMEOUT.
+    rate_limit / rate_window_seconds: at most this many calls per tenant and tool in a fixed window (TOOL_RATE_LIMITED).
+    breaker_threshold: consecutive failures or timeouts that open the breaker for this tenant and tool.
+    breaker_cooldown_seconds: how long it stays open before one probe call is allowed (half-open)."""
+    timeout_seconds: float = 5.0
+    rate_limit: int = 30
+    rate_window_seconds: float = 60.0
+    breaker_threshold: int = 5
+    breaker_cooldown_seconds: float = 30.0
+
+    def __post_init__(self):
+        for name in ("timeout_seconds", "rate_window_seconds", "breaker_cooldown_seconds"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value <= 3600:
+                raise ValueError("tool limit invalid: " + name)
+        for name in ("rate_limit", "breaker_threshold"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 100000:
+                raise ValueError("tool limit invalid: " + name)
+
+
+@dataclass(frozen=True)
 class Tool:
     name: str
     version: int
@@ -69,12 +94,15 @@ class Tool:
     output_model: type[StrictModel]
     handler: Callable | None = None  # READ only: (args, ToolContext) -> output (model instance or dict)
     plan: Callable | None = None     # ACTION only: (args, ToolContext) -> Plan, or None if the target is unknown
+    limits: ToolLimits = ToolLimits()
 
     def __post_init__(self):
         if not TOOL_NAME.match(self.name) or not (1 <= self.version <= 1000):
             raise ValueError("tool name or version invalid")
         if self.permission not in permissions.PERMISSIONS:
             raise ValueError("tool permission unknown")
+        if not isinstance(self.limits, ToolLimits):
+            raise ValueError("tool limits invalid")
         for model in (self.args_model, self.output_model):
             if not (isinstance(model, type) and issubclass(model, StrictModel)):
                 raise ValueError("tool models must be StrictModel subclasses")
