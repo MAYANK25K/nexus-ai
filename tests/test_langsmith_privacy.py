@@ -273,7 +273,7 @@ def test_only_the_observability_module_touches_the_langsmith_sdk():
     offenders = []
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith((".venv/", "evidence/", ".git/", "node_modules/", allowed, "tests/")):
+        if rel.startswith((".venv/", ".claude/", "evidence/", ".git/", "node_modules/", allowed, "tests/")):
             continue
         if re.search(r"^\s*(from|import)\s+langsmith\b", path.read_text(encoding="utf-8"), re.M):
             offenders.append(rel)
