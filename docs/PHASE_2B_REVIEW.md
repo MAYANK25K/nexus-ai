@@ -20,7 +20,8 @@ Every test the build plan starts in 2b passes in CI: SLICE-01 to 03, APR-01, 02,
 
 ### T17 MCP tool misuse
 - Built: pinned in-code tool registry; strict argument and output models (TOOL-01); every call, denial and rejection audited; action tools only propose, never execute.
-- Open: timeouts, rate limits and circuit breaker (TOOL-02, Phase 4); server authentication is not applicable to the in-process simulation; AI-11 and AI-12 (Phase 4).
+- Built after the review: timeouts, rate limits and circuit breaker (TOOL-02, PR #35).
+- Open: server authentication is not applicable to the in-process simulation; AI-11 and AI-12 (Phase 4).
 
 ### T18 Agent privilege escalation
 - Built: effective permission is the agent allowlist AND the user's permission, with tenant row security underneath (TOOL-03); agents hold no credentials (the gateway acts on the caller's validated session); denied calls are audited by agent name. The slice proves incident text cannot change the agent, tool, target or risk.

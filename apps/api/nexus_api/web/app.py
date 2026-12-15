@@ -41,6 +41,11 @@ STATUS = {
     "MFA_ALREADY_ENROLLED": 409, "RESET_PENDING": 409, "RESET_CLOSED": 409,
     "SELF_APPROVAL": 403, "TOOL_NOT_ALLOWED": 403,
     "STATE_CONFLICT": 409, "NO_RECOMMENDATION": 409, "NOT_PENDING": 409, "EXPIRED": 409, "HASH_MISMATCH": 409,
+    # tool limits (TOOL-02): the caller should slow down, or the tool is unavailable for now
+    "TOOL_RATE_LIMITED": 429, "TOOL_CIRCUIT_OPEN": 503, "TOOL_TIMEOUT": 504,
+    "TOOL_FAILED": 502, "TOOL_OUTPUT_INVALID": 502,
+    # run budgets (TOOL-04): the run was stopped on purpose; repeating the same request will not help
+    "BUDGET_ITERATIONS": 422, "BUDGET_TOOL_CALLS": 422, "BUDGET_TOKENS": 422,
 }
 
 
