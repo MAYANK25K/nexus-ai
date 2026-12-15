@@ -80,6 +80,7 @@ def run() -> None:
         apply_sql(conn, "011_approvals.sql")
         apply_sql(conn, "012_audit_anchor.sql")
         apply_sql(conn, "013_document_files.sql")
+        apply_sql(conn, "014_executions.sql")
 
 
 def apply_sql(conn, name: str) -> None:

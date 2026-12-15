@@ -55,7 +55,8 @@ class JobQueue:
             return row[0]
 
     # ---- worker side (claim role) ----
-    def claim(self, worker_id: str, lease_seconds: float = 30) -> Optional[Job]:
+    def claim(self, worker_id: str, lease_seconds: float = 30, kinds: Optional[list[str]] = None) -> Optional[Job]:
+        """Lease one job. `kinds` limits the claim to those job kinds (None: any kind)."""
         with self._claim.connection() as c, c.transaction():
             # Abandoned jobs that already used all their attempts go to the dead-letter state.
             dead = c.execute(
@@ -68,11 +69,12 @@ class JobQueue:
                 "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_by = %s, "
                 "lease_expires_at = now() + make_interval(secs => %s) "
                 "WHERE id = (SELECT id FROM jobs "
-                "            WHERE (status = 'queued' AND run_after <= now()) "
-                "               OR (status = 'running' AND lease_expires_at < now() AND attempts < max_attempts) "
+                "            WHERE ((status = 'queued' AND run_after <= now()) "
+                "               OR (status = 'running' AND lease_expires_at < now() AND attempts < max_attempts)) "
+                "              AND (%s::text[] IS NULL OR kind = ANY(%s::text[])) "
                 "            ORDER BY run_after, created_at FOR UPDATE SKIP LOCKED LIMIT 1) "
                 "RETURNING id, tenant_id, kind, attempts",
-                (worker_id, lease_seconds),
+                (worker_id, lease_seconds, kinds, kinds),
             ).fetchone()
         for d in dead:
             self._alert(Job(*d))
@@ -99,6 +101,29 @@ class JobQueue:
         if row and row[0] == "dead":
             self._alert(job)
         return row[0] if row else "lease_lost"
+
+    def defer(self, job: Job, worker_id: str, retry_in_seconds: float, error_code: str) -> bool:
+        """Put the job back without counting this attempt (a hold, not a failure: for example a paused action).
+        True if we still held the lease."""
+        with self._claim.connection() as c:
+            return c.execute(
+                "UPDATE jobs SET status = 'queued', attempts = greatest(attempts - 1, 0), locked_by = NULL, "
+                "  lease_expires_at = NULL, last_error_code = %s, run_after = now() + make_interval(secs => %s) "
+                "WHERE id = %s AND status = 'running' AND locked_by = %s",
+                (error_code, retry_in_seconds, job.id, worker_id),
+            ).rowcount == 1
+
+    def dead_letter(self, job: Job, worker_id: str, error_code: str) -> bool:
+        """Dead-letter now, whatever attempts are left (a job that must never run, such as a tenant mismatch)."""
+        with self._claim.connection() as c:
+            done = c.execute(
+                "UPDATE jobs SET status = 'dead', last_error_code = %s, locked_by = NULL, lease_expires_at = NULL "
+                "WHERE id = %s AND status = 'running' AND locked_by = %s",
+                (error_code, job.id, worker_id),
+            ).rowcount == 1
+        if done:
+            self._alert(job)
+        return done
 
     # ---- reading the payload (runtime role, tenant taken from the job record) ----
     def load_payload(self, job: Job) -> Optional[dict]:
