@@ -1,0 +1,38 @@
+# NEXUS AI: instructions for Claude Code
+
+Multi-tenant IT-operations platform with AI agents and human approvals. Owner: Mayank (GitHub MAYANK25K, repo MAYANK25K/nexus-ai). Windows, PowerShell, VS Code, `.venv`, Docker Desktop (Postgres 16 + pgvector in `infra/docker-compose.yml`), Ollama. Built backend-first, security-first, in small steps with real tests.
+
+## How to work (the owner's rules)
+- One branch per step (`feat/...`, `fix/...`, `docs/...`), commit, push, open a PR with `gh pr create` (English title and description), merge with a MERGE COMMIT (never squash), then `git checkout main; git pull; git log --oneline --graph -5`.
+- NEVER add `Co-Authored-By` or `Claude-Session` lines to commits, and no "Generated with" line in PR descriptions. The commits are the owner's alone.
+- Explain briefly in Hinglish (Hindi in English letters) what you are doing and why, one or two lines per step. Commit messages, PR titles and descriptions, code comments and docs stay in English.
+- Keep replies short. The owner is easily overwhelmed by volume. Say what changed, what to run, what to expect.
+- Every control gets tests, and every important test is sabotage-checked (break the code on purpose, confirm the test fails, restore). Report honest limits.
+- Run `python -m pytest -q` before every commit. Also `python -m bandit -q -r apps worker tools db ops -ll` and `python tools/check_traceability.py docs`.
+- Dependencies: only exact pins in `requirements.in`, regenerate the lock with `uv pip compile requirements.in --universal --generate-hashes --python-version 3.11 -o requirements.lock`. Never paste lock files by hand. Actions in workflows stay pinned by commit SHA.
+- Secrets live only in `.env` (gitignored). Never print or commit them.
+- Docs in `docs/*.md` (top level, except PROJECT_STATUS.md and PHASE0_REVIEW_CHECKLIST.md) must have a `Status:` line on line 3 (TRACE-01).
+- A control counts as "implemented" in `docs/PROJECT_STATUS.md` only with a link to the PR whose CI passed.
+
+## Architecture in one screen
+- Postgres roles: `nexus_admin` (bootstrap superuser, setup only), `nexus_owner` (NOLOGIN, owns tables), `nexus_app` (runtime, forced RLS via `current_setting('app.tenant_id', true)`), `nexus_checkpoint`, `nexus_job_claim` (column-level grants), `nexus_auth` (identity tables only; no tenant data, no checkpoints).
+- `db/setup.py` creates roles and applies `db/migrations/00N_*.sql` as nexus_owner. It must stay idempotent and work on a FRESH database (CI starts empty).
+- psycopg connections use autocommit so `conn.transaction()` is a real transaction.
+- `apps/api/nexus_api/`: `checkpoint_gateway.py` (only importer of PostgresSaver), `secure_serde.py`, `job_queue.py` (SKIP LOCKED, leases, dead-letter), `observability/langsmith/` (privacy scrub), `identity/` (`passwords.py` Argon2id, `service.py` login, `sessions.py` sessions and one-time tokens).
+- `ops/`: encrypted backups (RSA-OAEP + AES-GCM, public key only on host), restore drill, alert channel (GitHub issue label `security-alert` + email).
+- CI (`.github/workflows/ci.yml`): tests, database job (real Postgres, `REQUIRE_DB=1`), bandit, semgrep, pip-audit, trivy, gitleaks.
+- Specs and test IDs: `docs/BUILD_PLAN.md`, `docs/SECURITY_TEST_PLAN.md`, `docs/SECURITY_ARCHITECTURE.md`, `docs/SECURITY_THREAT_MODEL.md`, `docs/OPERATIONAL_SECURITY.md`.
+
+## Status
+- Phase 1 (foundation, CI, RLS, checkpoints, job queue, LangSmith privacy, backups and alerts) is DONE and tagged `v0.1.0`.
+- Phase 2 (identity):
+  - 2.1 users, tenants, memberships, Argon2id login: merged (PR #10).
+  - 2.2 sessions, one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 service level): code ready as `nexus-ai-step10.zip`; the owner applies it first (branch `feat/sessions`).
+  - 2.3 TOTP MFA and recovery codes (MFA-01 to MFA-04, AUTH-03).
+  - 2.4 FastAPI app and endpoints, rate limit by account and IP (AUTH-04), permission matrix tests (AUTHZ-01, 03), web security headers.
+  - 2.5 audit chain (AUD-01 to 06, 09, 10).
+  - After Phase 2: Phase 2b vertical slice, then knowledge, agents, approvals, frontend portals, quality, release.
+- Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; password reset and MFA flows have no HTTP layer yet; backups are a local folder (decision D-13 open).
+
+## Next task
+Do Phase 2 step 2.3 (TOTP MFA). Read `docs/SECURITY_TEST_PLAN.md` (MFA-* rows) first, plan in a few lines, then build, test, sabotage-check, and open the PR.
