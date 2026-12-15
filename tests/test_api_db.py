@@ -47,6 +47,12 @@ GOLDEN_ROUTES = {
     ("POST", "/incidents/{incident_id}/investigate"): "incident.investigate",
     ("POST", "/incidents/{incident_id}/request-action"): "action.request",
     ("POST", "/incidents/{incident_id}/decision"): "incident.read",  # then the environment's decide permission
+    ("POST", "/departments"): "department.manage",
+    ("POST", "/departments/{department_id}/members"): "department.manage",
+    ("POST", "/documents"): "document.manage",
+    ("POST", "/documents/{doc_id}/upload"): "document.manage",  # then the document's department
+    ("POST", "/document-versions/{version_id}/approve"): "document.manage",  # then fresh MFA, not the author
+    ("POST", "/knowledge/search"): "knowledge.read",
 }
 # A request for each route that is valid apart from access, so an allowed caller gets past the policy.
 SAMPLE = {
@@ -63,6 +69,10 @@ SAMPLE = {
     "/incidents/{incident_id}/investigate": {"service": "payments-api", "environment": "PRODUCTION"},
     "/incidents/{incident_id}/request-action": None,
     "/incidents/{incident_id}/decision": {"approve": True, "action_hash": "0" * 64},
+    "/departments": {"name": "Matrix department"}, "/departments/{department_id}/members": {"user_id": str(uuid.uuid4())},
+    "/documents": {"department_id": str(uuid.uuid4()), "title": "Matrix document"},
+    "/documents/{doc_id}/upload": None, "/document-versions/{version_id}/approve": None,
+    "/knowledge/search": {"query": "restart payments-api"},
 }
 
 
@@ -369,7 +379,8 @@ def test_authz01_every_route_declares_exactly_one_policy_and_matches_the_golden_
 
 def _call(b, method, path):
     concrete = path.replace("{user_id}", str(uuid.uuid4())).replace("{doc_id}", str(uuid.uuid4())) \
-        .replace("{reset_id}", str(uuid.uuid4())).replace("{incident_id}", str(uuid.uuid4()))
+        .replace("{reset_id}", str(uuid.uuid4())).replace("{incident_id}", str(uuid.uuid4())) \
+        .replace("{department_id}", str(uuid.uuid4())).replace("{version_id}", str(uuid.uuid4()))
     return b.send(method, concrete, SAMPLE[path])
 
 
