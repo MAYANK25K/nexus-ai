@@ -80,8 +80,8 @@ def load_key() -> bytes:
 
 # ---- service --------------------------------------------------------------------------------------------------
 class MfaService(SessionService):
-    def __init__(self, password: str | None = None, mfa_key: bytes | None = None, clock=time.time):
-        super().__init__(password)
+    def __init__(self, password: str | None = None, mfa_key: bytes | None = None, clock=time.time, audit_keys=None):
+        super().__init__(password, audit_keys)
         self._mfa_key = mfa_key
         self._clock = clock  # replaceable in tests
 
@@ -156,6 +156,7 @@ class MfaService(SessionService):
             for rc in codes:
                 c.execute("INSERT INTO recovery_codes (user_id, code_hash) VALUES (%s, %s)", (info.user_id, recovery_digest(rc)))
             self._event(c, "MFA_ENROLLED", info.user_id, "USER")
+            self._audit(c, info.tenant_id, "MFA_ENROLLED", actor_id=info.user_id, target_type="user", target_id=info.user_id)
         self.revoke(raw, "MFA_ENROLLED")
         return self._new_session(info.user_id, info.tenant_id, mfa_verified=True), codes
 
@@ -169,6 +170,7 @@ class MfaService(SessionService):
                     "UPDATE mfa_factors SET last_used_step = %s WHERE user_id = %s AND status = 'ACTIVE' AND last_used_step < %s",
                     (step, info.user_id, step)).rowcount != 1:
                 raise IdentityError("MFA_INVALID")
+            self._audit(c, info.tenant_id, "MFA_VERIFIED", actor_id=info.user_id, target_type="user", target_id=info.user_id)
         self.revoke(raw, "MFA_VERIFIED")
         return self._new_session(info.user_id, info.tenant_id, mfa_verified=True)
 
@@ -185,5 +187,7 @@ class MfaService(SessionService):
                 raise IdentityError("MFA_INVALID")
             c.execute("UPDATE mfa_factors SET status = 'REVOKED' WHERE user_id = %s", (info.user_id,))
             self._event(c, "RECOVERY_CODE_USED", info.user_id, "USER_AND_ORG_ADMINS")
+            self._audit(c, info.tenant_id, "RECOVERY_CODE_USED", actor_id=info.user_id, target_type="user",
+                        target_id=info.user_id, payload={"factor": "REVOKED"})
         self.revoke_all_for_user(info.user_id, "RECOVERY_CODE_USED")
         return self.create_session(info.user_id, info.tenant_id)

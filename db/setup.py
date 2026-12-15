@@ -30,12 +30,18 @@ def run() -> None:
             conn.execute("CREATE ROLE nexus_checkpoint LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         if "nexus_job_claim" not in existing:
             conn.execute("CREATE ROLE nexus_job_claim LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        if "nexus_audit_verify" not in existing:
+            # Reads the audit chains for verification (AUD-01). Writes nothing anywhere.
+            conn.execute("CREATE ROLE nexus_audit_verify LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         if "nexus_auth" not in existing:
             # The identity module: users, tenants, memberships. No rights on tenant data or checkpoints.
             conn.execute("CREATE ROLE nexus_auth LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute("ALTER ROLE nexus_checkpoint NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute("ALTER ROLE nexus_auth LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute(sql.SQL("ALTER ROLE nexus_auth PASSWORD {}").format(sql.Literal(os.environ["NEXUS_AUTH_PASSWORD"])))
+        conn.execute("ALTER ROLE nexus_audit_verify LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
+        conn.execute(sql.SQL("ALTER ROLE nexus_audit_verify PASSWORD {}").format(
+            sql.Literal(os.environ["NEXUS_AUDIT_VERIFY_PASSWORD"])))
         conn.execute("ALTER ROLE nexus_job_claim NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE")
         conn.execute(
             sql.SQL("ALTER ROLE nexus_job_claim PASSWORD {}").format(sql.Literal(os.environ["NEXUS_JOB_CLAIM_PASSWORD"]))
@@ -54,6 +60,8 @@ def run() -> None:
         conn.execute("ALTER ROLE nexus_app SET search_path = app")
         conn.execute("GRANT USAGE ON SCHEMA app TO nexus_auth")  # after CREATE SCHEMA above: a fresh database has no schema yet
         conn.execute("ALTER ROLE nexus_auth SET search_path = app")
+        conn.execute("GRANT USAGE ON SCHEMA app TO nexus_audit_verify")
+        conn.execute("ALTER ROLE nexus_audit_verify SET search_path = app")
         conn.execute("GRANT USAGE ON SCHEMA app TO nexus_job_claim")
         conn.execute("ALTER ROLE nexus_job_claim SET search_path = app")
         conn.execute("CREATE SCHEMA IF NOT EXISTS checkpoints AUTHORIZATION nexus_owner")
@@ -66,6 +74,7 @@ def run() -> None:
         apply_sql(conn, "005_sessions.sql")
         apply_sql(conn, "006_mfa.sql")
         apply_sql(conn, "007_auth_attempts.sql")
+        apply_sql(conn, "008_audit.sql")
 
 
 def apply_sql(conn, name: str) -> None:
