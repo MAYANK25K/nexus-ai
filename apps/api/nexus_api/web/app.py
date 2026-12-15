@@ -22,9 +22,10 @@ from nexus_api.identity.ratelimit import RateLimiter
 from nexus_api.identity.service import IdentityError
 from nexus_api.knowledge.access import KnowledgeError
 from nexus_api.knowledge.documents import KnowledgeService
-from nexus_api.knowledge.retrieval import HashEmbedder
+from nexus_api.knowledge.retrieval import Embedder, HashEmbedder, default_embedder
 from nexus_api.tools.gateway import ToolGateway
 from nexus_api.tools.simulated_mcp import SimulatedMcpServer, default_registry
+from nexus_api.web import knowledge as knowledge_routes
 from nexus_api.web.security import (
     SESSION_COOKIE, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, set_session_cookie,
 )
@@ -152,7 +153,7 @@ def _drop_mail(email: str, token: str) -> None:
 
 def create_app(settings: WebSettings | None = None, svc: MfaService | None = None,
                limiter: RateLimiter | None = None, mailer=_drop_mail, workflow: WorkflowService | None = None,
-               mcp_server: SimulatedMcpServer | None = None) -> FastAPI:
+               mcp_server: SimulatedMcpServer | None = None, embedder: Embedder | None = None) -> FastAPI:
     settings = settings or WebSettings.from_env()
     local = settings.environment == "local"
     app = FastAPI(title="NEXUS AI", docs_url="/docs" if local else None, redoc_url=None,
@@ -165,6 +166,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     # must share this object (app.state.mcp_server), until Phase 4 brings real integrations.
     app.state.mcp_server = mcp_server or SimulatedMcpServer()
     app.state.workflow = workflow or default_workflow(app.state.svc, app.state.mcp_server)
+    app.state.embedder = embedder or default_embedder()  # versions and searches must use the same embedder
     app.add_middleware(SecurityMiddleware, settings=settings)
 
     @app.exception_handler(IdentityError)
@@ -365,4 +367,5 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         view = app.state.workflow.decide(request.cookies[SESSION_COOKIE], incident_id, body.approve, body.action_hash)
         return run_json(view, True)
 
+    knowledge_routes.register(app, policy)  # departments, documents, upload, approval, search (Phase 3)
     return app

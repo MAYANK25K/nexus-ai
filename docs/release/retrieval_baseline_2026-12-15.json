@@ -1,0 +1,101 @@
+{
+  "date": "2026-12-15",
+  "embedder": "hash-v1",
+  "search": "hybrid fts + vector, RRF k=60",
+  "corpus_documents": 8,
+  "questions": 18,
+  "k": 5,
+  "recall_at_1": 0.7222,
+  "recall_at_3": 0.8333,
+  "recall_at_5": 0.8333,
+  "mrr": 0.7778,
+  "by_group": {
+    "keyword": {
+      "recall_at_1": 1.0,
+      "recall_at_3": 1.0,
+      "recall_at_5": 1.0,
+      "mrr": 1.0
+    },
+    "paraphrase": {
+      "recall_at_1": 0.1667,
+      "recall_at_3": 0.5,
+      "recall_at_5": 0.5,
+      "mrr": 0.3333
+    }
+  },
+  "per_question": [
+    {
+      "id": "q01",
+      "rank": 1
+    },
+    {
+      "id": "q02",
+      "rank": 1
+    },
+    {
+      "id": "q03",
+      "rank": 1
+    },
+    {
+      "id": "q04",
+      "rank": 1
+    },
+    {
+      "id": "q05",
+      "rank": 1
+    },
+    {
+      "id": "q06",
+      "rank": 1
+    },
+    {
+      "id": "q07",
+      "rank": 1
+    },
+    {
+      "id": "q08",
+      "rank": 1
+    },
+    {
+      "id": "q09",
+      "rank": 1
+    },
+    {
+      "id": "q10",
+      "rank": 1
+    },
+    {
+      "id": "q11",
+      "rank": 1
+    },
+    {
+      "id": "q12",
+      "rank": 1
+    },
+    {
+      "id": "p01",
+      "rank": 1
+    },
+    {
+      "id": "p02",
+      "rank": 2
+    },
+    {
+      "id": "p03",
+      "rank": 2
+    },
+    {
+      "id": "p04",
+      "rank": null
+    },
+    {
+      "id": "p05",
+      "rank": null
+    },
+    {
+      "id": "p06",
+      "rank": null
+    }
+  ],
+  "note": "Reference point on a tiny fixed corpus; not a quality claim. Offline word-hash embedder is not semantic."
+}

@@ -19,7 +19,8 @@ import psycopg
 
 from nexus_api.audit import chain
 from nexus_api.knowledge.access import KnowledgeError, departments_of, require, scope
-from nexus_api.knowledge.retrieval import EMBED_DIM, Embedder, chunk_text, clean_text, default_embedder, vector_literal
+from nexus_api.knowledge.retrieval import (EMBED_DIM, Embedder, Hit, Retriever, chunk_text, clean_text, default_embedder,
+                                          vector_literal)
 
 MAX_TITLE = 200
 MAX_CONTENT_CHARS = 5 * 1024 * 1024
@@ -204,6 +205,38 @@ class KnowledgeService:
                             {"document_id": row[0], "version": row[1]})
         if row is None:
             raise KnowledgeError("NOT_FOUND")
+
+    def writable_document(self, tenant_id: uuid.UUID, actor_id: uuid.UUID, document_id: uuid.UUID) -> uuid.UUID:
+        """Check, before an upload reads its body, that the actor may add a version to this document now: document.manage
+        re-read from memberships, and the document visible under row security AND in one of the actor's departments
+        (read separately). Another tenant's or department's document answers NOT_FOUND. Returns the department."""
+        with self.conn.transaction():
+            scope(self.conn, tenant_id, actor_id)
+            require(self.conn, tenant_id, actor_id, "document.manage")
+            row = self.conn.execute("SELECT department_id, tenant_id FROM documents WHERE id = %s",
+                                    (document_id,)).fetchone()
+            departments = departments_of(self.conn, tenant_id, actor_id)
+        if row is None or row[0] is None or row[1] != tenant_id or row[0] not in departments:
+            raise KnowledgeError("NOT_FOUND")
+        return row[0]
+
+    # ---- search (RAG-01, RAG-03) ----------------------------------------------------------------------------
+    def search(self, tenant_id: uuid.UUID, user_id: uuid.UUID, query: str, k: int = 5) -> list[Hit]:
+        """Retriever.search for this user, then one audit event with the outcome code and counts only. The query text
+        is never stored: it may hold personal data or a secret typed by mistake."""
+        try:
+            hits = Retriever(self.conn, self.embedder).search(tenant_id, user_id, query, k)
+        except KnowledgeError as denied:
+            with self.conn.transaction():
+                scope(self.conn, tenant_id, user_id)
+                self._audit(tenant_id, "KNOWLEDGE_SEARCH_DENIED", user_id, None, None, {"code": denied.code})
+            raise
+        with self.conn.transaction():
+            scope(self.conn, tenant_id, user_id)
+            self._audit(tenant_id, "KNOWLEDGE_SEARCHED", user_id, None, None,
+                        {"code": "OK", "k": k, "results": len(hits),
+                         "documents": len({h.citation.document_id for h in hits})})
+        return hits
 
     # ---- download (RAG-02) ----------------------------------------------------------------------------------
     def download(self, tenant_id: uuid.UUID, user_id: uuid.UUID, document_id: uuid.UUID) -> Download:

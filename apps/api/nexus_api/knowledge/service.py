@@ -29,7 +29,10 @@ class FileIntake:
         self.conn, self.keys = conn, keys
         self.directory = Path(directory) if directory is not None else upload_dir()
 
-    def accept(self, tenant_id: uuid.UUID, actor_id: uuid.UUID | None, filename, data: bytes) -> UploadResult:
+    def accept(self, tenant_id: uuid.UUID, actor_id: uuid.UUID | None, filename, data: bytes, *,
+               document_id: uuid.UUID | None = None) -> UploadResult:
+        """document_id (optional) is recorded in the audit event, so an upload can be traced to the document it was for."""
+        link = {"document_id": document_id} if document_id is not None else {}
         file_id = uuid.uuid4()
         sha = hashlib.sha256(data if isinstance(data, (bytes, bytearray)) else b"").hexdigest()
         size = len(data) if isinstance(data, (bytes, bytearray)) else 0
@@ -43,7 +46,7 @@ class FileIntake:
                     "VALUES (%s, %s, %s, %s, 'REJECTED', %s)", (file_id, tenant_id, sha, size, rejected.code))
                 chain.append(self.conn, self.keys, tenant_id, "UPLOAD_REJECTED", actor_id=actor_id,
                              target_type="document_file", target_id=file_id,
-                             payload={"code": rejected.code, "size": size})
+                             payload={"code": rejected.code, "size": size, **link})
             return UploadResult(file_id, "REJECTED", rejected.code)
         path = write_quarantined(self.directory, file_id, bytes(data))  # file first: a row never points at nothing
         try:
@@ -55,7 +58,7 @@ class FileIntake:
                     (file_id, tenant_id, accepted.sha256, accepted.size, accepted.media_type))
                 chain.append(self.conn, self.keys, tenant_id, "UPLOAD_ACCEPTED", actor_id=actor_id,
                              target_type="document_file", target_id=file_id,
-                             payload={"media": MEDIA_CODES[accepted.media_type], "size": accepted.size})
+                             payload={"media": MEDIA_CODES[accepted.media_type], "size": accepted.size, **link})
         except Exception:
             path.unlink(missing_ok=True)
             raise
