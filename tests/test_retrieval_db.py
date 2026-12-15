@@ -332,3 +332,28 @@ def test_seeded_runbook_is_approved_searchable_and_idempotent(conn, keys):
     assert row == [("APPROVED", None, approver)]
     assert len(events(tenant, "DOCUMENT_VERSION_APPROVED")) == 1 and chain_ok(keys, tenant)
     assert seed_runbook.main(["--tenant-id", str(tenant), "--approver", str(operator)]) == 2  # not an ORG_ADMIN
+
+
+
+def test_setup_moves_a_pre_existing_vector_extension_into_app(env):
+    """A database created before Phase 3 can hold pgvector in schema public; setup must still work on it."""
+    import subprocess
+    name = f"nexus_vec_{uuid.uuid4().hex[:8]}"
+    with connect_admin() as a:
+        a.autocommit = True
+        a.execute(f"CREATE DATABASE {name}")  # nosec B608 - random hex name made above
+    try:
+        with connect(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"], name) as c:
+            c.autocommit = True
+            c.execute("CREATE EXTENSION vector WITH SCHEMA public")
+        r = subprocess.run([sys.executable, "-m", "db.setup"], env=dict(os.environ, POSTGRES_DB=name),
+                           capture_output=True, text=True, cwd=Path(__file__).resolve().parent.parent)
+        assert r.returncode == 0, r.stderr[-800:]
+        with connect(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"], name) as c:
+            assert c.execute("SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
+                             "WHERE e.extname = 'vector'").fetchone()[0] == "app"
+            assert c.execute("SELECT to_regtype('app.vector') IS NOT NULL").fetchone()[0]
+    finally:
+        with connect_admin() as a:
+            a.autocommit = True
+            a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")  # nosec B608 - random hex name made above
