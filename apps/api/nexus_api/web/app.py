@@ -12,10 +12,14 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from db.conn import connect
+from nexus_api.audit.chain import AuditKeys
 from nexus_api.identity.mfa import MfaService
 from nexus_api.identity.passwords import WeakPassword
 from nexus_api.identity.ratelimit import RateLimiter
 from nexus_api.identity.service import IdentityError
+from nexus_api.knowledge.access import KnowledgeError
+from nexus_api.knowledge.documents import KnowledgeService
+from nexus_api.knowledge.retrieval import HashEmbedder
 from nexus_api.web.security import (
     SESSION_COOKIE, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, set_session_cookie,
 )
@@ -101,6 +105,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     app = FastAPI(title="NEXUS AI", docs_url="/docs" if local else None, redoc_url=None,
                   openapi_url="/openapi.json" if local else None)
     app.state.settings, app.state.mailer = settings, mailer
+    app.state.audit_keys = None  # loaded on first use from NEXUS_AUDIT_KEY
     app.state.svc = svc or MfaService()
     app.state.limiter = limiter or RateLimiter()
     app.add_middleware(SecurityMiddleware, settings=settings)
@@ -255,14 +260,18 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
 
     @app.get("/documents/{doc_id}")
     def get_document(doc_id: uuid.UUID, info=Depends(policy("knowledge.read"))):
-        # Runtime role under forced row security: another tenant's document simply does not exist here (AUTHZ-03).
+        # Download (RAG-02): the service rechecks the role and the department on THIS request, under forced row
+        # security, and audits the outcome. Another tenant's or department's document is 404 like a missing one.
+        if app.state.audit_keys is None:
+            app.state.audit_keys = AuditKeys.from_env()
         with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:
             c.autocommit = True
-            with c.transaction():
-                c.execute("SELECT set_config('app.tenant_id', %s, true)", (str(info.tenant_id),))
-                row = c.execute("SELECT id, title FROM documents WHERE id = %s", (doc_id,)).fetchone()
-        if row is None:
-            raise IdentityError("NOT_FOUND")
-        return {"id": str(row[0]), "title": row[1]}
+            try:
+                doc = KnowledgeService(c, app.state.audit_keys, embedder=HashEmbedder()).download(
+                    info.tenant_id, info.user_id, doc_id)
+            except KnowledgeError as exc:
+                raise IdentityError("FORBIDDEN" if exc.code in ("FORBIDDEN", "NOT_A_MEMBER") else "NOT_FOUND") from None
+        return {"id": str(doc.document_id), "title": doc.title, "department_id": str(doc.department_id),
+                "version": doc.version, "sha256": doc.sha256, "content": doc.content, "trust": doc.trust}
 
     return app

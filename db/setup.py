@@ -80,6 +80,10 @@ def run() -> None:
         apply_sql(conn, "011_approvals.sql")
         apply_sql(conn, "012_audit_anchor.sql")
         apply_sql(conn, "013_document_files.sql")
+        # pgvector is not a trusted extension, so the bootstrap superuser creates it, inside schema app so the
+        # runtime roles (search_path = app) resolve the vector type and operators.
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA app")
+        apply_sql(conn, "015_knowledge.sql")
 
 
 def apply_sql(conn, name: str) -> None:

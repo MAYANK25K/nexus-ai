@@ -12,7 +12,7 @@ import pytest
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
-from db.conn import connect_admin, load_env
+from db.conn import connect_admin, connect_app, load_env
 from db.setup import run as run_setup
 from nexus_api.identity import permissions
 from nexus_api.identity.mfa import MfaService, totp
@@ -393,18 +393,51 @@ def test_authz01_permission_matrix_every_permission_route_against_every_role(w):
 
 
 # ---- AUTHZ-03 and RLS-API -----------------------------------------------------------------------------------
+def _published(w, tenant, *members):
+    """An approved runbook in a fresh department of `tenant`, readable by `members` (two admins publish it)."""
+    from nexus_api.audit.chain import AuditKeys
+    from nexus_api.knowledge.documents import KnowledgeService
+    from nexus_api.knowledge.retrieval import HashEmbedder
+    _, author = w.user("ORG_ADMIN", tenant)
+    _, approver = w.user("ORG_ADMIN", tenant)
+    with connect_app() as c:
+        c.autocommit = True
+        svc = KnowledgeService(c, AuditKeys.from_env(), HashEmbedder())
+        dept = svc.create_department(tenant, author, f"Ops {uuid.uuid4().hex[:8]}")
+        for uid in (author, approver, *members):
+            svc.add_department_member(tenant, author, dept, uid)
+        doc = svc.create_document(tenant, author, dept, "runbook")
+        svc.approve_version(tenant, approver, svc.add_version(tenant, author, doc, "Restart payments-api."))
+    return doc, dept, author, svc
+
+
 def test_authz03_rls_api_foreign_document_is_404_like_a_missing_one(w):
-    a_user, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    a_user, a_id = signed_in(w, "EMPLOYEE", mfa=False)
     other = w.svc.create_tenant("Beta")
     b_user, _ = signed_in(w, "EMPLOYEE", mfa=False, tenant=other)
-    with connect_admin() as a:
-        doc = a.execute("INSERT INTO app.documents (tenant_id, title) VALUES (%s, 'runbook') RETURNING id",
-                        (w.tenant,)).fetchone()[0]
-    assert a_user.send("GET", f"/documents/{doc}").json() == {"id": str(doc), "title": "runbook"}
+    doc, dept, _, _ = _published(w, w.tenant, a_id)
+    r = a_user.send("GET", f"/documents/{doc}")
+    assert r.status_code == 200 and r.json()["content"] == "Restart payments-api." and r.json()["version"] == 1
+    assert (r.json()["id"], r.json()["department_id"], r.json()["trust"]) == (str(doc), str(dept), "UNTRUSTED")
     foreign = b_user.send("GET", f"/documents/{doc}")
     missing = b_user.send("GET", f"/documents/{uuid.uuid4()}")
     assert (foreign.status_code, foreign.json()) == (missing.status_code, missing.json()) == (404, {"code": "NOT_FOUND"})
     assert b_user.send("GET", "/documents/not-a-uuid").status_code == 422
+
+
+def test_rag02_http_download_rechecks_the_department_on_every_request(w):
+    member, member_id = signed_in(w, "EMPLOYEE", mfa=False)
+    colleague, _ = signed_in(w, "IT_OPERATOR", mfa=False)  # same tenant, other department (none)
+    doc, dept, author, svc = _published(w, w.tenant, member_id)
+    assert member.send("GET", f"/documents/{doc}").status_code == 200
+    r = colleague.send("GET", f"/documents/{doc}")
+    assert (r.status_code, r.json()) == (404, {"code": "NOT_FOUND"})
+    svc.conn = connect_app()
+    svc.conn.autocommit = True
+    with svc.conn:
+        svc.remove_department_member(w.tenant, author, dept, member_id)
+    r = member.send("GET", f"/documents/{doc}")  # same session, next request
+    assert (r.status_code, r.json()) == (404, {"code": "NOT_FOUND"})
 
 
 def test_authz03_admin_cannot_change_roles_in_another_tenant(w):
