@@ -197,8 +197,11 @@ class ApprovalService:
             raise ApprovalError(str(exc)) from None
 
     # ---- request ---------------------------------------------------------------------------------------------
-    def request(self, raw: str, action: dict, expires_in_minutes: int = DEFAULT_EXPIRY_MINUTES) -> Approval:
-        """A member with action.request asks for approval of one exact action. Returns the PENDING approval."""
+    def request(self, raw: str, action: dict, expires_in_minutes: int = DEFAULT_EXPIRY_MINUTES, then=None) -> Approval:
+        """A member with action.request asks for approval of one exact action. Returns the PENDING approval.
+
+        `then(conn, approval)` runs inside the same transaction after the request is written and audited (the
+        workflow run records its approval there): if it raises, the request is rolled back with it."""
         info = self._authorize(raw, "action.request")
         validate_action(action)
         if isinstance(expires_in_minutes, bool) or not isinstance(expires_in_minutes, int) \
@@ -214,6 +217,8 @@ class ApprovalService:
             self._audit(c, info.tenant_id, "APPROVAL_REQUESTED", actor_id=info.user_id, target_id=approval_id,
                         payload={"risk": action["risk"], "environment": action["environment"],
                                  "expires_in_minutes": expires_in_minutes})
+            if then is not None:
+                then(c, _row(row)[0])
         return _row(row)[0]
 
     # ---- read ------------------------------------------------------------------------------------------------

@@ -102,11 +102,12 @@ class ExecutionService(TenantStore):
         super().__init__(app_password, audit_keys)
         self._approvals = approvals
 
-    def submit(self, tenant_id: uuid.UUID, approval_id, action: dict) -> Execution:
+    def submit(self, tenant_id: uuid.UUID, approval_id, action: dict, then=None) -> Execution:
         """Consume the approval for this exact action and queue its one execution, atomically.
 
         Raises ApprovalError (NOT_FOUND, NOT_APPROVED, ALREADY_CONSUMED, EXPIRED, HASH_MISMATCH): then nothing is
-        written except the audited refusal."""
+        written except the audited refusal. `then(conn, execution)` runs in the same transaction after the execution
+        is queued (the workflow run moves to EXECUTING there): if it raises, everything is rolled back."""
         created = {}
 
         def enqueue(c, approval: Approval) -> None:
@@ -118,6 +119,8 @@ class ExecutionService(TenantStore):
             self._audit(c, approval.tenant_id, "EXECUTION_QUEUED", execution_id, approval_id=approval.id,
                         job_id=job_id, risk=approval.risk, environment=approval.environment)
             created["execution"] = Execution(*row)
+            if then is not None:
+                then(c, created["execution"])
 
         self._approvals.consume(tenant_id, approval_id, action, then=enqueue)
         return created["execution"]

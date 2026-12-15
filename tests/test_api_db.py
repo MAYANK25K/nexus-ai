@@ -42,6 +42,11 @@ GOLDEN_ROUTES = {
     ("POST", "/admin/users/{user_id}/mfa-reset"): "user.manage",
     ("PUT", "/admin/users/{user_id}/role"): "role.manage",
     ("GET", "/documents/{doc_id}"): "knowledge.read",
+    ("POST", "/incidents"): "incident.report",
+    ("GET", "/incidents/{incident_id}"): "incident.read_own",
+    ("POST", "/incidents/{incident_id}/investigate"): "incident.investigate",
+    ("POST", "/incidents/{incident_id}/request-action"): "action.request",
+    ("POST", "/incidents/{incident_id}/decision"): "incident.read",  # then the environment's decide permission
 }
 # A request for each route that is valid apart from access, so an allowed caller gets past the policy.
 SAMPLE = {
@@ -54,6 +59,10 @@ SAMPLE = {
     "/admin/users/{user_id}/role": {"role": "EMPLOYEE"}, "/documents/{doc_id}": None,
     "/auth/reauth": {"password": "wrong password here"}, "/auth/mfa-reset/{reset_id}/cancel": None,
     "/admin/users/{user_id}/mfa-reset": None,
+    "/incidents": {"title": "Printer on fire", "description": "matrix test"}, "/incidents/{incident_id}": None,
+    "/incidents/{incident_id}/investigate": {"service": "payments-api", "environment": "PRODUCTION"},
+    "/incidents/{incident_id}/request-action": None,
+    "/incidents/{incident_id}/decision": {"approve": True, "action_hash": "0" * 64},
 }
 
 
@@ -360,7 +369,7 @@ def test_authz01_every_route_declares_exactly_one_policy_and_matches_the_golden_
 
 def _call(b, method, path):
     concrete = path.replace("{user_id}", str(uuid.uuid4())).replace("{doc_id}", str(uuid.uuid4())) \
-        .replace("{reset_id}", str(uuid.uuid4()))
+        .replace("{reset_id}", str(uuid.uuid4())).replace("{incident_id}", str(uuid.uuid4()))
     return b.send(method, concrete, SAMPLE[path])
 
 

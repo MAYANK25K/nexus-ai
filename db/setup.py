@@ -90,6 +90,7 @@ def run() -> None:
                         "WHERE e.extname = 'vector'").fetchone()[0] != "app":
             conn.execute("ALTER EXTENSION vector SET SCHEMA app")
         apply_sql(conn, "015_knowledge.sql")
+        apply_sql(conn, "016_workflow_runs.sql")
 
 
 def apply_sql(conn, name: str) -> None:
