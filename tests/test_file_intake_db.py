@@ -212,3 +212,31 @@ def test_file02_missing_file_stays_quarantined(intake_svc, app, tenants, tmp_pat
     storage_path(tmp_path, res.file_id).unlink()
     assert intake_svc.parse(a, actor, res.file_id).code == "FILE_CHANGED"
     assert row(app, a, res.file_id)[0] == "QUARANTINED"
+
+
+def test_file02_a_parsed_file_is_never_handed_to_the_parser_again(intake_svc, app, tenants, monkeypatch):
+    a, _, actor = tenants
+    res = intake_svc.accept(a, actor, "a.txt", b"once only")
+    assert intake_svc.parse(a, actor, res.file_id).ok
+    calls = []
+    monkeypatch.setattr("nexus_api.knowledge.service.parse_file", lambda *a, **k: calls.append(1))
+    assert intake_svc.parse(a, actor, res.file_id).code == "NOT_QUARANTINED"
+    assert calls == []
+
+
+def test_file02_status_changed_during_parsing_is_not_overwritten(intake_svc, app, tenants, monkeypatch):
+    """The final UPDATE re-checks QUARANTINED: a file rejected while the parser ran does not become PARSED."""
+    from nexus_api.knowledge.parse import ParseResult
+    a, _, actor = tenants
+    res = intake_svc.accept(a, actor, "a.txt", b"raced")
+
+    def parse_while_someone_rejects(*args, **kwargs):
+        with connect_admin() as adm:
+            adm.execute("UPDATE app.document_files SET status = 'REJECTED', reason = 'FILE_TYPE' WHERE id = %s",
+                        (res.file_id,))
+        return ParseResult(True, "OK", "text")
+
+    monkeypatch.setattr("nexus_api.knowledge.service.parse_file", parse_while_someone_rejects)
+    assert intake_svc.parse(a, actor, res.file_id).code == "NOT_QUARANTINED"
+    assert row(app, a, res.file_id)[0] == "REJECTED"
+    assert [e[0] for e in events(app, a, res.file_id)] == ["UPLOAD_ACCEPTED"]
