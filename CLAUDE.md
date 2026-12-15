@@ -27,12 +27,12 @@ Multi-tenant IT-operations platform with AI agents and human approvals. Owner: M
 - Phase 1 (foundation, CI, RLS, checkpoints, job queue, LangSmith privacy, backups and alerts) is DONE and tagged `v0.1.0`.
 - Phase 2 (identity):
   - 2.1 users, tenants, memberships, Argon2id login: merged (PR #10).
-  - 2.2 sessions, one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 service level): code ready as `nexus-ai-step10.zip`; the owner applies it first (branch `feat/sessions`).
-  - 2.3 TOTP MFA and recovery codes (MFA-01 to MFA-04, AUTH-03).
+  - 2.2 sessions, one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 service level): merged (PR #11).
+  - 2.3 TOTP MFA and recovery codes (MFA-01 to 04, 09, AUTH-03): merged (PR #12). Dependency fix D-22 (orjson -> meteorjson): merged (PR #13).
   - 2.4 FastAPI app and endpoints, rate limit by account and IP (AUTH-04), permission matrix tests (AUTHZ-01, 03), web security headers.
   - 2.5 audit chain (AUD-01 to 06, 09, 10).
   - After Phase 2: Phase 2b vertical slice, then knowledge, agents, approvals, frontend portals, quality, release.
-- Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; password reset and MFA flows have no HTTP layer yet; backups are a local folder (decision D-13 open).
+- Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; password reset and MFA flows have no HTTP layer yet; backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before 2b); meteorjson maintenance ends 31 May 2027 (D-22).
 
 ## Next task
-Do Phase 2 step 2.3 (TOTP MFA). Read `docs/SECURITY_TEST_PLAN.md` (MFA-* rows) first, plan in a few lines, then build, test, sabotage-check, and open the PR.
+Do Phase 2 step 2.4 (FastAPI app and endpoints, AUTH-04 rate limits, AUTHZ-01 and 03 permission matrix, web security headers). Read the matching rows in `docs/SECURITY_TEST_PLAN.md` first, plan in a few lines, then build, test, sabotage-check, and open the PR.
