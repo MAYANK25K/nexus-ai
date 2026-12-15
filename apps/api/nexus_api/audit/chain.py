@@ -154,13 +154,14 @@ class Problem:
 
 def verify(conn, keys: AuditKeys, chain_id: uuid.UUID | None = None) -> list[Problem]:
     """Recompute every chain (or one). An empty list means the log is intact (AUD-01)."""
-    where, args = ("WHERE chain_id = %s", (chain_id,)) if chain_id else ("", ())
+    args = (chain_id, chain_id)
     rows = conn.execute(
         "SELECT chain_id, seq, occurred_at, actor_id, action, target_type, target_id, correlation_id, payload, "
-        f"payload_sha256, prev_hash, event_hash, prev_mac, mac, key_id FROM audit_events {where} ORDER BY chain_id, seq",
-        args).fetchall()
+        "payload_sha256, prev_hash, event_hash, prev_mac, mac, key_id FROM audit_events "
+        "WHERE (%s::uuid IS NULL OR chain_id = %s) ORDER BY chain_id, seq", args).fetchall()
     heads = {r[0]: r[1:] for r in conn.execute(
-        f"SELECT chain_id, last_seq, last_hash, last_mac FROM audit_chain_heads {where}", args).fetchall()}  # nosec B608
+        "SELECT chain_id, last_seq, last_hash, last_mac FROM audit_chain_heads WHERE (%s::uuid IS NULL OR chain_id = %s)",
+        args).fetchall()}
     problems, chains = [], {}
     for row in rows:
         chains.setdefault(row[0], []).append(row)
