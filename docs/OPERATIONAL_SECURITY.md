@@ -23,7 +23,7 @@ With one developer, one person owns every duty below. That is stated, not hidden
 ## Restore testing
 Frequency: on the development stack in Phase 1, before every release, and at least quarterly.
 1. Restore the newest backup into a scratch environment, using only the offline private key.
-2. Run migrations check, RLS-DB and AUD-01, and `verify_audit_chain` against the anchors.
+2. Run migrations check, RLS-DB and AUD-01, and `tools/verify_audit_anchors.py --database <scratch>` against the anchors (AUD-08, D-35).
 3. Compare row counts with the source and record elapsed time.
 4. Destroy the scratch environment and record the result in `docs/ops/restore-log.md`.
 Once a quarter the private key's recovery is tested too: a person who holds only the offline copy must be able to decrypt a test backup.
@@ -68,3 +68,14 @@ One alert channel, set up in Phase 1 (a private issue label `security-alert` plu
 | Backup and operations | Missing or stale backup, restore failure | SEV2 |
 
 Handling: acknowledge; classify with the severity table in INCIDENT_RESPONSE.md; open a tracking item; decide fix, mitigate or accept (acceptance only through the risk register); close with evidence; review open alerts every week. High findings unanswered after one working day go to the backup contact once one is named. Alerts are never muted without a register entry. A synthetic alert is sent in Phase 1 and after every change to alert routing (OPS-05).
+
+## Auditor verification (AUD-07, AUD-08, D-35)
+The auditor needs read access to the anchor folder, the trust list received from the key owner outside the application,
+and the read-only `nexus_audit_verify` login. No audit key is needed.
+```
+python tools/verify_audit_anchors.py --anchors <anchor folder> --trust-list <trust list .json> [--database <name>] [--chain <uuid>]
+```
+Exit code 0: every chain matches every trusted anchor. 2: tampering (SEV1, follow the T26 recovery). 4: some anchors
+were rejected (unsigned, unknown key, bad signature, unreadable line) or none is trusted, so nothing is proven
+independently. 1: usage or setup error. The output lists, per chain, the last anchored sequence number and the newer
+events not anchored yet, and every hour without a trusted anchor.

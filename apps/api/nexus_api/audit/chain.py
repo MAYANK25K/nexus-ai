@@ -152,8 +152,11 @@ class Problem:
     code: str  # SEQ_GAP, LINK_BROKEN, HASH_MISMATCH, MAC_MISMATCH, UNKNOWN_KEY, PAYLOAD_MISMATCH, HEAD_MISMATCH
 
 
-def verify(conn, keys: AuditKeys, chain_id: uuid.UUID | None = None) -> list[Problem]:
-    """Recompute every chain (or one). An empty list means the log is intact (AUD-01)."""
+def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> list[Problem]:
+    """Recompute every chain (or one). An empty list means the log is intact (AUD-01).
+
+    keys=None checks everything except the MACs: what an outside auditor without the audit key can check. The
+    anchor comparison (audit/verifier.py) is what then stops a rewrite by someone who holds the key."""
     args = (chain_id, chain_id)
     rows = conn.execute(
         "SELECT chain_id, seq, occurred_at, actor_id, action, target_type, target_id, correlation_id, payload, "
@@ -182,8 +185,10 @@ def verify(conn, keys: AuditKeys, chain_id: uuid.UUID | None = None) -> list[Pro
                                   payload_sha256, key_id)
             if not hmac.compare_digest(link_hash(fields, row_prev_hash), event_hash):
                 problems.append(Problem(cid, seq, "HASH_MISMATCH"))
-            key = keys.keys.get(key_id)
-            if key is None:
+            key = None if keys is None else keys.keys.get(key_id)
+            if keys is None:
+                pass  # keyless mode: the MAC cannot be recomputed here
+            elif key is None:
                 problems.append(Problem(cid, seq, "UNKNOWN_KEY"))
             elif not hmac.compare_digest(link_mac(key, fields, row_prev_mac), mac):
                 problems.append(Problem(cid, seq, "MAC_MISMATCH"))

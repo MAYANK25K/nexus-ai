@@ -16,9 +16,11 @@ A later success clears the pause and audits ANCHOR_RESUMED.
 high_risk_executions_paused() also checks the AGE of the last success itself, so a writer that stopped running
 (crashed scheduler, no failures recorded) still pauses after 6 hours. A fresh install counts from the migration time.
 
-Where anchors live outside development is decision D-13 (open, Phase 7). Signing the anchors is Phase 7 (D-15, D-17):
-records carry "signed": false until then. DirectoryAnchorStore is the development store: a local folder, NOT
-independent of this machine.
+Where anchors live outside development is decision D-13 (open, Phase 7). Since Phase 7 (D-35) every record is signed
+with the Ed25519 key in NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE (audit/signing.py). Without that setting records are
+written with "signed": false and a warning is logged; the verifier (audit/verifier.py) rejects such records. A key
+that is configured but cannot be loaded fails every write (fail closed, through the normal failure path).
+DirectoryAnchorStore is the development store: a local folder, NOT independent of this machine.
 """
 import json
 import logging
@@ -36,6 +38,7 @@ import psycopg
 from ops.alerts import Alert, AlertChannel, AlertDeliveryError
 
 from nexus_api.audit.chain import CODE, PLATFORM_CHAIN, AuditKeys, append
+from nexus_api.audit.signing import AnchorKeyError, AnchorSigner
 
 log = logging.getLogger("nexus.audit.anchor")
 
@@ -45,6 +48,7 @@ MAX_ATTEMPTS = 4                  # one try and three retries in a run; the next
 BASE_DELAY = 2.0                  # seconds: 2, 4, 8 ... capped at MAX_DELAY
 MAX_DELAY = 60.0
 RECORD_VERSION = 1
+SIGNER_FROM_ENV = object()  # run_anchor default: load the signing key from the environment
 
 
 class AnchorWriteError(Exception):
@@ -114,6 +118,32 @@ class DirectoryAnchorStore:
         return records
 
 
+class SigningStore:
+    """Signs each record, then hands it to the real store. With a broken key every write fails with its code."""
+
+    def __init__(self, store: AnchorStore, signer: Optional[AnchorSigner], broken_code: Optional[str] = None):
+        self.store, self.signer, self.broken_code = store, signer, broken_code
+
+    def write(self, record: dict) -> None:
+        if self.signer is None:
+            raise AnchorWriteError(self.broken_code or "SIGNING_KEY_ERROR")
+        self.store.write(self.signer.sign(record))
+
+
+def signing_store(store: AnchorStore, signer=SIGNER_FROM_ENV) -> AnchorStore:
+    """Wrap a store so records are signed. signer=None means unsigned on purpose (tests, or no key configured)."""
+    if signer is SIGNER_FROM_ENV:
+        try:
+            signer = AnchorSigner.from_env()
+        except AnchorKeyError as exc:
+            log.error("audit anchor signing key unusable: %s", exc.code)
+            return SigningStore(store, None, exc.code)
+        if signer is None:
+            log.warning("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE is not set: anchors are written UNSIGNED and verifiers "
+                        "will reject them")
+    return store if signer is None else SigningStore(store, signer)
+
+
 @dataclass(frozen=True)
 class AnchorResult:
     run_id: uuid.UUID
@@ -171,14 +201,15 @@ def build_record(run_id: uuid.UUID, anchored_at: datetime, heads) -> dict:
         "v": RECORD_VERSION, "run_id": str(run_id), "anchored_at": _iso(anchored_at),
         "period_start": _iso(period_start), "period_end": _iso(period_start + PERIOD),
         "heads": [{"chain_id": str(cid), "seq": seq, "event_hash": h, "mac": m} for cid, seq, h, m in heads],
-        "signed": False,  # Phase 7 (D-15, D-17) adds the signature and the signing key id
+        "signed": False,  # AnchorSigner.sign() sets True and adds alg, key_id and sig (D-35)
     }
 
 
 def run_anchor(conn, keys: AuditKeys, store: AnchorStore, channel: AlertChannel, *, now: Optional[datetime] = None,
                sleep: Callable[[float], None] = time.sleep, max_attempts: int = MAX_ATTEMPTS,
-               base_delay: float = BASE_DELAY, max_delay: float = MAX_DELAY) -> AnchorResult:
+               base_delay: float = BASE_DELAY, max_delay: float = MAX_DELAY, signer=SIGNER_FROM_ENV) -> AnchorResult:
     """One anchor run. `conn` is an autocommit connection as nexus_auth. `now` is for tests; default is database time.
+    `signer` defaults to the key in the environment (see signing_store); pass an AnchorSigner, or None for unsigned.
 
     Database errors propagate (nothing can be recorded then; the age check still pauses after 6 hours).
     Alert delivery trouble does not: the run is already recorded and audited, and alerts_delivered says what happened.
@@ -188,7 +219,7 @@ def run_anchor(conn, keys: AuditKeys, store: AnchorStore, channel: AlertChannel,
     heads = conn.execute(
         "SELECT chain_id, last_seq, last_hash, last_mac FROM audit_chain_heads ORDER BY chain_id").fetchall()
     record = build_record(run_id, started, heads)
-    ok, attempts, code = write_with_retry(store, record, max_attempts=max_attempts, base_delay=base_delay,
+    ok, attempts, code = write_with_retry(signing_store(store, signer), record, max_attempts=max_attempts, base_delay=base_delay,
                                           max_delay=max_delay, sleep=sleep)
     finished = now or conn.execute("SELECT now()").fetchone()[0]
     period_start = datetime.fromisoformat(record["period_start"].replace("Z", "+00:00"))

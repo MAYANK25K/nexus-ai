@@ -26,8 +26,9 @@ from nexus_api.knowledge.retrieval import Embedder, HashEmbedder, default_embedd
 from nexus_api.tools.gateway import ToolGateway
 from nexus_api.tools.simulated_mcp import SimulatedMcpServer, default_registry
 from nexus_api.web import knowledge as knowledge_routes
+from nexus_api.web import screens
 from nexus_api.web.security import (
-    SESSION_COOKIE, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, set_session_cookie,
+    SESSION_COOKIE, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, is_page, set_session_cookie,
 )
 from nexus_api.workflow.service import RunView, WorkflowService
 
@@ -40,6 +41,11 @@ STATUS = {
     "MFA_ALREADY_ENROLLED": 409, "RESET_PENDING": 409, "RESET_CLOSED": 409,
     "SELF_APPROVAL": 403, "TOOL_NOT_ALLOWED": 403,
     "STATE_CONFLICT": 409, "NO_RECOMMENDATION": 409, "NOT_PENDING": 409, "EXPIRED": 409, "HASH_MISMATCH": 409,
+    # tool limits (TOOL-02): the caller should slow down, or the tool is unavailable for now
+    "TOOL_RATE_LIMITED": 429, "TOOL_CIRCUIT_OPEN": 503, "TOOL_TIMEOUT": 504,
+    "TOOL_FAILED": 502, "TOOL_OUTPUT_INVALID": 502,
+    # run budgets (TOOL-04): the run was stopped on purpose; repeating the same request will not help
+    "BUDGET_ITERATIONS": 422, "BUDGET_TOOL_CALLS": 422, "BUDGET_TOKENS": 422,
 }
 
 
@@ -172,6 +178,8 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     @app.exception_handler(IdentityError)
     async def identity_error(request, exc):
         code = str(exc)
+        if is_page(request.url.path):  # the HTML screens answer with a page, same status and code
+            return screens.error_page(code, STATUS.get(code, 400))
         return JSONResponse({"code": code}, status_code=STATUS.get(code, 400))
 
     @app.exception_handler(WeakPassword)
@@ -180,6 +188,10 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
 
     @app.exception_handler(RateLimited)
     async def rate_limited(request, exc):
+        if is_page(request.url.path):
+            response = screens.error_page("RATE_LIMITED", 429)
+            response.headers["Retry-After"] = str(exc.retry_after)
+            return response
         return JSONResponse({"code": "RATE_LIMITED"}, status_code=429, headers={"Retry-After": str(exc.retry_after)})
 
     def ip_of(request: Request) -> str:
@@ -213,29 +225,37 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     def health(_=Depends(policy(PUBLIC))):
         return {"ok": True}
 
-    @app.post("/auth/login")
-    def login(body: LoginIn, request: Request, _=Depends(policy(PUBLIC))):
-        ip, account = ip_of(request), body.email.strip().lower()
+    def sign_in(request: Request, email: str, password: str, tenant_id: uuid.UUID | None) -> dict:
+        """Shared by POST /auth/login and the sign-in page. {"tenants": [...]} when a tenant must be chosen, else
+        {"raw", "tenant", "role", "user_id"} for a NEW session (any previous one is revoked)."""
+        ip, account = ip_of(request), email.strip().lower()
         check(("LOGIN_IP", ip), ("LOGIN_ACCOUNT", account))  # before any hashing: a blocked caller learns nothing
         svc, limiter = app.state.svc, app.state.limiter
-        result = svc.authenticate(body.email, body.password)
+        result = svc.authenticate(email, password)
         tenants = [t for t, _ in result.memberships]
         if not result.ok or not tenants:
             limiter.fail("LOGIN_IP", ip)
             limiter.fail("LOGIN_ACCOUNT", account)
             raise IdentityError("INVALID_CREDENTIALS")
         limiter.clear("LOGIN_ACCOUNT", account)
-        if body.tenant_id is None and len(tenants) > 1:
-            return JSONResponse({"code": "TENANT_REQUIRED", "tenants": [str(t) for t in tenants]}, status_code=400)
-        tenant = body.tenant_id or tenants[0]
+        if tenant_id is None and len(tenants) > 1:
+            return {"tenants": tenants}
+        tenant = tenant_id or tenants[0]
         if tenant not in tenants:
             raise IdentityError("NOT_A_MEMBER")
         old = request.cookies.get(SESSION_COOKIE)
         if old:
             svc.revoke(old, "REPLACED_BY_LOGIN")
-        raw = svc.create_session(result.user_id, tenant)
-        role = dict(result.memberships)[tenant]
-        return with_session(raw, {"tenant_id": str(tenant), "role": role, "mfa_enrolled": svc.mfa_enrolled(result.user_id)})
+        return {"raw": svc.create_session(result.user_id, tenant), "tenant": tenant,
+                "role": dict(result.memberships)[tenant], "user_id": result.user_id}
+
+    @app.post("/auth/login")
+    def login(body: LoginIn, request: Request, _=Depends(policy(PUBLIC))):
+        out = sign_in(request, body.email, body.password, body.tenant_id)
+        if "raw" not in out:
+            return JSONResponse({"code": "TENANT_REQUIRED", "tenants": [str(t) for t in out["tenants"]]}, status_code=400)
+        return with_session(out["raw"], {"tenant_id": str(out["tenant"]), "role": out["role"],
+                                         "mfa_enrolled": app.state.svc.mfa_enrolled(out["user_id"])})
 
     @app.post("/auth/password/reset/request", status_code=202)
     def reset_request(body: ResetRequestIn, request: Request, _=Depends(policy(PUBLIC))):
@@ -368,4 +388,6 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         return run_json(view, True)
 
     knowledge_routes.register(app, policy)  # departments, documents, upload, approval, search (Phase 3)
+    screens.register(app, policy, sign_in=sign_in, limited_secret=limited_secret,  # HTML screens (Phase 6, D-34)
+                     status_of=lambda code: STATUS.get(code, 400))
     return app
