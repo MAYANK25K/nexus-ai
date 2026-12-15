@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 
+from nexus_api.audit import chain as audit
 from nexus_api.identity import passwords, permissions
 from nexus_api.identity.service import FAILED, ROLES, IdentityError, IdentityService, normalize_email
 
@@ -44,15 +45,17 @@ class SessionService(IdentityService):
     def _new_session(self, user_id: uuid.UUID, tenant_id: uuid.UUID, mfa_verified: bool) -> str:
         """Private: only the MFA code path may create an MFA-verified session."""
         raw = new_secret()
-        with self._conn() as c:
+        with self._conn() as c, c.transaction():
             ok = c.execute("SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id JOIN tenants t ON t.id = m.tenant_id "
                            "WHERE m.user_id = %s AND m.tenant_id = %s AND u.status = 'active' AND t.status = 'active'",
                            (user_id, tenant_id)).fetchone()
             if not ok:
                 raise IdentityError("NOT_A_MEMBER")
-            c.execute("INSERT INTO sessions (user_id, tenant_id, token_hash, expires_at, mfa_verified_at) "
-                      "VALUES (%s, %s, %s, now() + make_interval(hours => %s), CASE WHEN %s THEN now() END)",
-                      (user_id, tenant_id, digest(raw), SESSION_ABSOLUTE_HOURS, mfa_verified))
+            sid = c.execute("INSERT INTO sessions (user_id, tenant_id, token_hash, expires_at, mfa_verified_at) "
+                            "VALUES (%s, %s, %s, now() + make_interval(hours => %s), CASE WHEN %s THEN now() END) RETURNING id",
+                            (user_id, tenant_id, digest(raw), SESSION_ABSOLUTE_HOURS, mfa_verified)).fetchone()[0]
+            self._audit(c, tenant_id, "SESSION_CREATED", actor_id=user_id, target_type="session", target_id=sid,
+                        payload={"mfa": mfa_verified})
         return raw
 
     def validate(self, raw: str) -> SessionInfo | None:
@@ -87,14 +90,26 @@ class SessionService(IdentityService):
         return info
 
     def revoke(self, raw: str, reason: str = "LOGOUT") -> bool:
-        with self._conn() as c:
-            return c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE token_hash = %s AND revoked_at IS NULL",
-                             (reason, digest(raw))).rowcount == 1
+        with self._conn() as c, c.transaction():
+            row = c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE token_hash = %s AND revoked_at IS NULL "
+                            "RETURNING id, user_id, tenant_id", (reason, digest(raw))).fetchone()
+            if row:
+                self._audit(c, row[2], "SESSION_REVOKED", actor_id=row[1], target_type="session", target_id=row[0],
+                            payload={"reason": reason})
+        return row is not None
 
     def revoke_all_for_user(self, user_id: uuid.UUID, reason: str, tenant_id: uuid.UUID | None = None) -> int:
-        with self._conn() as c:
-            return c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE user_id = %s AND revoked_at IS NULL "
-                             "AND (%s::uuid IS NULL OR tenant_id = %s::uuid)", (reason, user_id, tenant_id, tenant_id)).rowcount
+        with self._conn() as c, c.transaction():
+            rows = c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE user_id = %s AND revoked_at IS NULL "
+                             "AND (%s::uuid IS NULL OR tenant_id = %s::uuid) RETURNING tenant_id",
+                             (reason, user_id, tenant_id, tenant_id)).fetchall()
+            per_tenant = {}
+            for (tid,) in rows:
+                per_tenant[tid] = per_tenant.get(tid, 0) + 1
+            for tid, count in sorted(per_tenant.items(), key=str):
+                self._audit(c, tid, "SESSIONS_REVOKED", target_type="user", target_id=user_id,
+                            payload={"reason": reason, "count": count})
+        return len(rows)
 
     def rotate(self, raw: str, reason: str = "ROTATED") -> str:
         """Revoke this session and hand out a new one for the same user and tenant (SESS-01)."""
@@ -115,11 +130,12 @@ class SessionService(IdentityService):
         if info is None:
             raise IdentityError("SESSION_INVALID")
         passwords.check_policy(new_password)
-        with self._conn() as c:
+        with self._conn() as c, c.transaction():
             stored = c.execute("SELECT password_hash FROM users WHERE id = %s", (info.user_id,)).fetchone()[0]
             if not passwords.verify_password(stored, old_password):
                 raise IdentityError(FAILED.code)
             c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (passwords.hash_password(new_password), info.user_id))
+            self._audit(c, info.tenant_id, "PASSWORD_CHANGED", actor_id=info.user_id, target_type="user", target_id=info.user_id)
         self.revoke_all_for_user(info.user_id, "PASSWORD_CHANGED")
         return self.create_session(info.user_id, info.tenant_id)
 
@@ -130,11 +146,13 @@ class SessionService(IdentityService):
             raise IdentityError("FORBIDDEN")
         if role not in ROLES:
             raise IdentityError("ROLE_INVALID")
-        with self._conn() as c:
+        with self._conn() as c, c.transaction():
             changed = c.execute("UPDATE memberships SET role = %s WHERE tenant_id = %s AND user_id = %s",
                                 (role, actor.tenant_id, target_user_id)).rowcount
-        if changed != 1:
-            raise IdentityError("NOT_A_MEMBER")  # same code whether the user exists elsewhere or not
+            if changed != 1:
+                raise IdentityError("NOT_A_MEMBER")  # same code whether the user exists elsewhere or not
+            self._audit(c, actor.tenant_id, "ROLE_CHANGED", actor_id=actor.user_id, target_type="user",
+                        target_id=target_user_id, payload={"role": role})
         self.revoke_all_for_user(target_user_id, "ROLE_CHANGED", actor.tenant_id)
 
     # ---- one-time tokens (AUTH-01) -------------------------------------------------------------------------
@@ -171,8 +189,9 @@ class SessionService(IdentityService):
         user_id = self.consume_token("RESET", raw_token)
         if user_id is None:
             return False
-        with self._conn() as c:
+        with self._conn() as c, c.transaction():
             c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (passwords.hash_password(new_password), user_id))
+            self._audit(c, audit.PLATFORM_CHAIN, "PASSWORD_RESET", target_type="user", target_id=user_id)
         self.revoke_all_for_user(user_id, "PASSWORD_RESET")
         return True
 

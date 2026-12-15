@@ -1,6 +1,7 @@
 """The identity module: users, tenants, memberships and login (AUTH-02).
 
-It connects as nexus_auth, which can touch ONLY the identity tables. Sessions, MFA and the HTTP layer come in the next steps.
+It connects as nexus_auth, which can touch ONLY the identity tables and the audit chains. Every change writes an audit
+event in the same transaction (step 2.5).
 """
 import os
 import re
@@ -10,6 +11,7 @@ from dataclasses import dataclass, field
 import psycopg
 
 from db.conn import connect
+from nexus_api.audit import chain as audit
 from nexus_api.identity import passwords
 
 EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,189}\.[^@\s]{2,}$")
@@ -39,8 +41,14 @@ def normalize_email(email: str) -> str:
 
 
 class IdentityService:
-    def __init__(self, password: str | None = None):
+    def __init__(self, password: str | None = None, audit_keys: audit.AuditKeys | None = None):
         self._password = password or os.environ["NEXUS_AUTH_PASSWORD"]
+        self._audit_keys = audit_keys
+
+    def _audit(self, c, chain_id, action, **kw) -> None:
+        if self._audit_keys is None:
+            self._audit_keys = audit.AuditKeys.from_env()
+        audit.append(c, self._audit_keys, chain_id, action, **kw)
 
     def _conn(self):
         c = connect("nexus_auth", self._password)
@@ -48,27 +56,33 @@ class IdentityService:
         return c
 
     def create_tenant(self, name: str) -> uuid.UUID:
-        with self._conn() as c:
-            return c.execute("INSERT INTO tenants (name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+        with self._conn() as c, c.transaction():
+            tid = c.execute("INSERT INTO tenants (name) VALUES (%s) RETURNING id", (name,)).fetchone()[0]
+            self._audit(c, audit.PLATFORM_CHAIN, "TENANT_CREATED", target_type="tenant", target_id=tid)
+            return tid
 
     def create_user(self, email: str, password: str) -> uuid.UUID:
         email = normalize_email(email)
         pw_hash = passwords.hash_password(password)  # raises WeakPassword
         try:
-            with self._conn() as c:
-                return c.execute("INSERT INTO users (email, password_hash) VALUES (%s, %s) RETURNING id", (email, pw_hash)).fetchone()[0]
+            with self._conn() as c, c.transaction():
+                uid = c.execute("INSERT INTO users (email, password_hash) VALUES (%s, %s) RETURNING id", (email, pw_hash)).fetchone()[0]
+                self._audit(c, audit.PLATFORM_CHAIN, "USER_CREATED", target_type="user", target_id=uid)
+                return uid
         except psycopg.errors.UniqueViolation:
             raise IdentityError("EMAIL_TAKEN") from None
 
     def add_member(self, tenant_id: uuid.UUID, user_id: uuid.UUID, role: str) -> None:
         if role not in ROLES:
             raise IdentityError("ROLE_INVALID")
-        with self._conn() as c:
+        with self._conn() as c, c.transaction():
             c.execute("INSERT INTO memberships (tenant_id, user_id, role) VALUES (%s, %s, %s)", (tenant_id, user_id, role))
+            self._audit(c, tenant_id, "MEMBER_ADDED", target_type="user", target_id=user_id, payload={"role": role})
 
     def disable_user(self, user_id: uuid.UUID) -> None:
-        with self._conn() as c:
+        with self._conn() as c, c.transaction():
             c.execute("UPDATE users SET status = 'disabled' WHERE id = %s", (user_id,))
+            self._audit(c, audit.PLATFORM_CHAIN, "USER_DISABLED", target_type="user", target_id=user_id)
 
     def authenticate(self, email: str, password: str) -> LoginResult:
         """Same answer and the same hashing work whether the email exists or not (AUTH-02)."""
