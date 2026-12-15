@@ -29,10 +29,10 @@ Multi-tenant IT-operations platform with AI agents and human approvals. Owner: M
   - 2.1 users, tenants, memberships, Argon2id login: merged (PR #10).
   - 2.2 sessions, one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 service level): merged (PR #11).
   - 2.3 TOTP MFA and recovery codes (MFA-01 to 04, 09, AUTH-03): merged (PR #12). Dependency fix D-22 (orjson -> meteorjson): merged (PR #13).
-  - 2.4 FastAPI app and endpoints, rate limit by account and IP (AUTH-04), permission matrix tests (AUTHZ-01, 03), web security headers.
+  - 2.4 FastAPI app and endpoints (`apps/api/nexus_api/web/`), rate limit (AUTH-04), route matrix (AUTHZ-01, 03), CSRF and headers (WEB-01, 03): merged (PR #15). Run it with `python -m nexus_api.web`.
   - 2.5 audit chain (AUD-01 to 06, 09, 10).
   - After Phase 2: Phase 2b vertical slice, then knowledge, agents, approvals, frontend portals, quality, release.
-- Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; password reset and MFA flows have no HTTP layer yet; backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before 2b); meteorjson maintenance ends 31 May 2027 (D-22).
+- Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before 2b); meteorjson maintenance ends 31 May 2027 (D-22).
 
 ## Next task
-Do Phase 2 step 2.4 (FastAPI app and endpoints, AUTH-04 rate limits, AUTHZ-01 and 03 permission matrix, web security headers). Read the matching rows in `docs/SECURITY_TEST_PLAN.md` first, plan in a few lines, then build, test, sabotage-check, and open the PR.
+Do Phase 2 step 2.5 (audit chain, AUD-01 to 06, 09, 10; design in `docs/SECURITY_ARCHITECTURE.md`, Audit integrity). Read the matching rows in `docs/SECURITY_TEST_PLAN.md` first, plan in a few lines, then build, test, sabotage-check, and open the PR.
