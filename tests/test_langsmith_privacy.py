@@ -146,6 +146,40 @@ def test_ls_01_prompt_templates_and_model_settings_do_not_leak_through_the_seria
     assert leaks(fake) == []
 
 
+
+def _trace_with_serialized_canary(client):
+    """Drive the tracer the way LangChain does, with a canary INSIDE the serialized component description."""
+    tracer = LangChainTracer(client=client)
+    run_id = uuid.uuid4()
+    serialized = {"lc": 1, "type": "constructor", "id": ["x", "Prompt"], "name": "prompt",
+                  "kwargs": {"template": "CANARYSERIAL internal instructions", "api_key": "CANARYSERIAL-key"}}
+    tracer.on_chain_start(serialized, {"topic": "x"}, run_id=run_id, name="prompt")
+    tracer.on_chain_end({"out": "y"}, run_id=run_id)
+    client.flush()
+
+
+def test_ls_01_tripwire_the_pinned_sdk_does_not_send_serialized_at_all(fake):
+    # Found in Phase 2b: with the pinned versions the tracer never puts "serialized" on the wire, so an end-to-end
+    # canary cannot prove our filter. If an upgrade starts sending it, this fails: then re-check the scrub below.
+    raw = langsmith.Client(api_url=fake.url, api_key="ls-fake-key")
+    _trace_with_serialized_canary(raw)
+    fake.wait_for_runs()
+    raw.cleanup()
+    assert fake.run_requests()
+    assert b"CANARYSERIAL" not in fake.all_bytes(), "the SDK now sends serialized; check scrub_run_ops still drops it"
+
+
+def test_ls_01_run_op_scrub_drops_serialized_and_invocation_params_with_their_content():
+    import json
+    from nexus_api.observability.langsmith.client import scrub_run_ops
+    op = {"id": str(uuid.uuid4()), "trace_id": str(uuid.uuid4()), "dotted_order": "x", "run_type": "chain",
+          "name": "prompt", "inputs": {"topic": "x"}, "outputs": None,
+          "serialized": {"kwargs": {"template": "CANARYSERIAL internal instructions", "api_key": "CANARYSERIAL"}},
+          "extra": {"invocation_params": {"system": "CANARYSERIAL"}, "metadata": {}}}
+    sent = json.dumps(scrub_run_ops([op]), default=str)
+    assert "CANARYSERIAL" not in sent
+    assert '"serialized"' not in sent
+
 def test_ls_01_metadata_only_level_sends_no_content_at_all(fake):
     @traced("triage.step")
     def step(text):
