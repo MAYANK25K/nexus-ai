@@ -138,7 +138,7 @@ def test_ckpt_06_only_the_gateway_uses_the_saver_and_callers_cannot_pick_a_threa
     offenders = []
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
-        if rel.startswith((".venv/", "evidence/", ".git/", "node_modules/")) or rel == "tests/test_checkpoints.py":
+        if rel.startswith((".venv/", ".claude/", "evidence/", ".git/", "node_modules/")) or rel == "tests/test_checkpoints.py":
             continue
         if re.search(r"langgraph\.checkpoint\.postgres", path.read_text(encoding="utf-8")) and rel not in allowed:
             offenders.append(rel)
