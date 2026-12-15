@@ -92,6 +92,7 @@ def run() -> None:
         apply_sql(conn, "015_knowledge.sql")
         apply_sql(conn, "016_workflow_runs.sql")
         apply_sql(conn, "017_approval_expiry_sweep.sql")
+        apply_sql(conn, "019_run_budgets.sql")
 
 
 def apply_sql(conn, name: str) -> None:

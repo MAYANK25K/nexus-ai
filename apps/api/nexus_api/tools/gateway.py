@@ -5,14 +5,22 @@ it); strict argument schema; then a READ tool runs and its output must pass the 
 while an ACTION tool is NEVER run: it becomes an ActionProposal for the approval step.
 
 Every call, allowed or not, writes one tool_calls row and one audit event in the tenant's chain, in one transaction:
-TOOL_CALLED (outcome OK or PROPOSED), TOOL_DENIED (TOOL_UNKNOWN, TOOL_NOT_ALLOWED, FORBIDDEN, MFA_REQUIRED) or
-TOOL_REJECTED (TOOL_ARGS_INVALID, TOOL_OUTPUT_INVALID, TOOL_FAILED, TARGET_UNKNOWN). Only ids and codes are recorded:
-never argument values, tool output or validation messages, which may carry attacker text or secrets.
-No transaction is open while a tool runs. Not yet here: rate limits, budgets, timeouts and circuit breaker (TOOL-02,
-TOOL-04, Phase 4).
+TOOL_CALLED (outcome OK or PROPOSED), TOOL_DENIED (TOOL_UNKNOWN, TOOL_NOT_ALLOWED, FORBIDDEN, MFA_REQUIRED, and, refused before anything runs,
+TOOL_RATE_LIMITED, TOOL_CIRCUIT_OPEN, BUDGET_TOOL_CALLS) or TOOL_REJECTED (TOOL_ARGS_INVALID, TOOL_OUTPUT_INVALID,
+TOOL_FAILED, TOOL_TIMEOUT, TARGET_UNKNOWN). Only ids and codes are recorded: never argument values, tool output or
+validation messages, which may carry attacker text or secrets.
+No transaction is open while a tool runs.
+
+Limits (TOOL-02, settings per tool in registry.ToolLimits, logic in limits.py; state is per process, per tenant and
+tool): a rate limit per tenant and tool (both kinds), then for READ tools a circuit breaker (opens after N consecutive
+failures, timeouts or invalid outputs, rejects fast, one half-open probe after a cool-down) and a handler deadline.
+Every breaker state change is its own audit event (BREAKER_OPENED, BREAKER_HALF_OPEN, BREAKER_CLOSED).
+Budget (TOOL-04): when the caller passes its RunBudget, every call (also refused ones) is charged first and the call is
+refused with BUDGET_TOOL_CALLS once the cap is passed.
 """
 import json
 import os
+import time
 import uuid
 from dataclasses import dataclass
 from typing import Callable, Mapping, Protocol
@@ -23,6 +31,8 @@ from db.conn import connect, load_env
 from nexus_api.audit import chain as audit
 from nexus_api.identity import permissions
 from nexus_api.identity.sessions import SessionInfo
+from nexus_api.tools import limits as lim
+from nexus_api.tools.budget import BudgetExceeded, RunBudget
 from nexus_api.tools.registry import (AGENT_ALLOWLISTS, AGENT_NAME, MAX_OUTPUT_BYTES, Environment, Plan, Risk,
                                       StrictModel, Tool, ToolContext, ToolKind, ToolRegistry, agent_code)
 
@@ -87,6 +97,12 @@ class CallRecord:
 class Recorder(Protocol):
     def record(self, rec: CallRecord) -> None: ...
 
+    def record_breaker(self, tenant_id: uuid.UUID, tool: str, state: str, actor_id: uuid.UUID,
+                       correlation_id: uuid.UUID | None) -> None: ...
+
+
+BREAKER_ACTION = {lim.OPEN: "BREAKER_OPENED", lim.HALF_OPEN: "BREAKER_HALF_OPEN", lim.CLOSED: "BREAKER_CLOSED"}
+
 
 class PostgresRecorder:
     """Writes the tool_calls row and the audit event in ONE transaction, as nexus_app under the tenant's row security."""
@@ -107,6 +123,14 @@ class PostgresRecorder:
                       "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                       (rec.id, rec.tenant_id, rec.actor_id, rec.session_id, rec.correlation_id, rec.agent, rec.tool,
                        rec.kind, rec.outcome, rec.code, rec.risk, rec.target_id, seq))
+
+
+    def record_breaker(self, tenant_id, tool, state, actor_id, correlation_id) -> None:
+        keys = self._keys or audit.AuditKeys.from_env()
+        with self._connect() as c, c.transaction():
+            c.execute("SELECT set_config('app.tenant_id', %s, true)", (str(tenant_id),))
+            audit.append(c, keys, tenant_id, BREAKER_ACTION[state], actor_id=actor_id, target_type="tool",
+                         correlation_id=correlation_id, payload={"tool": tool, "state": state})
 
 
 def _connect_app():
@@ -139,14 +163,19 @@ def _size_ok(raw) -> bool:
 
 class ToolGateway:
     def __init__(self, registry: ToolRegistry, recorder: Recorder | None = None,
-                 allowlists: Mapping[str, frozenset[str]] = AGENT_ALLOWLISTS):
+                 allowlists: Mapping[str, frozenset[str]] = AGENT_ALLOWLISTS, clock: Callable[[], float] = time.monotonic):
+        self._rate = lim.RateLimiter(clock)
+        self._breaker = lim.CircuitBreaker(clock)
         self._registry = registry
         self._recorder = recorder if recorder is not None else PostgresRecorder()
         self._allowlists = allowlists
 
     def call(self, info: SessionInfo, agent: str, tool_name: str, args,
-             correlation_id: uuid.UUID | None = None) -> ToolResult | ActionProposal:
-        """`info` must come from SessionService.validate or authorize in this request. Raises ToolError on refusal."""
+             correlation_id: uuid.UUID | None = None, budget: RunBudget | None = None) -> ToolResult | ActionProposal:
+        """`info` must come from SessionService.validate or authorize in this request. Raises ToolError on refusal.
+        `budget` is the run's RunBudget (TOOL-04); the caller keeps it and also charges its own iterations and tokens."""
+        if budget is not None and not isinstance(budget, RunBudget):
+            raise ToolError("BUDGET_INVALID")
         if not isinstance(info, SessionInfo):
             raise ToolError("SESSION_INVALID")
         if correlation_id is not None and not isinstance(correlation_id, uuid.UUID):
@@ -161,6 +190,18 @@ class ToolGateway:
             rec = CallRecord(id=uuid.uuid4(), outcome=outcome, code=code, **base, **extra)
             self._recorder.record(rec)
             return rec
+
+        # 0. the run's tool-call budget: every call counts, also the ones refused below (TOOL-04)
+        if budget is not None:
+            try:
+                budget.charge_tool_call()
+            except BudgetExceeded as exc:
+                code = exc.code
+            else:
+                code = None
+            if code:
+                finish(DENIED, code)
+                raise ToolError(code)
 
         # 1. registered tool, 2. agent allowlist, 3. user permission (TOOL-03)
         if tool is None:
@@ -183,6 +224,18 @@ class ToolGateway:
             raise ToolError("TOOL_ARGS_INVALID")
         ctx = ToolContext(info.tenant_id, info.user_id, correlation_id)
 
+        # 4b. TOOL-02: rate limit per tenant and tool (both kinds), then the breaker (READ only)
+        key, limits = (info.tenant_id, tool.name), tool.limits
+        if not self._rate.allow(key, limits.rate_limit, limits.rate_window_seconds):
+            finish(DENIED, "TOOL_RATE_LIMITED")
+            raise ToolError("TOOL_RATE_LIMITED")
+        if tool.kind is ToolKind.READ:
+            allowed, changes = self._breaker.before_call(key, limits.breaker_cooldown_seconds)
+            self._audit_breaker(info, tool, changes, correlation_id)
+            if not allowed:
+                finish(DENIED, "TOOL_CIRCUIT_OPEN")
+                raise ToolError("TOOL_CIRCUIT_OPEN")
+
         # 5a. ACTION: never executed here
         if tool.kind is ToolKind.ACTION:
             plan = tool.plan(parsed, ctx)
@@ -195,17 +248,21 @@ class ToolGateway:
                                   target_id=plan.target_id, tool_call_id=rec.id, requested_by=info.user_id)
 
         # 5b. READ: run, then strict output and size (TOOL-01)
-        raw, failed = None, False
-        try:
-            raw = tool.handler(parsed, ctx)
-        except Exception:  # the tool's own failure: recorded as a code, the message is not kept
-            failed = True
-        if failed:
-            finish(REJECTED, "TOOL_FAILED")
-            raise ToolError("TOOL_FAILED")
-        output = _validate(tool.output_model, raw) if _size_ok(raw) else None
-        if output is None:
-            finish(REJECTED, "TOOL_OUTPUT_INVALID")
-            raise ToolError("TOOL_OUTPUT_INVALID")
+        status, raw = lim.run_with_deadline(lambda: tool.handler(parsed, ctx), limits.timeout_seconds)
+        output = _validate(tool.output_model, raw) if status == lim.OK and _size_ok(raw) else None
+        code = {lim.TIMEOUT: "TOOL_TIMEOUT", lim.ERROR: "TOOL_FAILED"}.get(status) or (
+            None if output is not None else "TOOL_OUTPUT_INVALID")
+        if code:  # the tool's own failure: recorded as a code, the message is not kept
+            finish(REJECTED, code)
+            self._audit_breaker(info, tool, self._breaker.failure(key, limits.breaker_threshold), correlation_id)
+            raise ToolError(code)
         rec = finish(OK)
+        self._audit_breaker(info, tool, self._breaker.success(key), correlation_id)
         return ToolResult(tool=tool.name, output=output, tool_call_id=rec.id)
+
+    def _audit_breaker(self, info: SessionInfo, tool: Tool, changes: list[str], correlation_id) -> None:
+        for state in changes:
+            self._recorder.record_breaker(info.tenant_id, tool.code, state, info.user_id, correlation_id)
+
+    def breaker_state(self, tenant_id: uuid.UUID, tool_name: str) -> str:
+        return self._breaker.state((tenant_id, tool_name))
