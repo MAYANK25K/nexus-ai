@@ -457,3 +457,32 @@ def test_seed_demo_is_idempotent_and_the_accounts_work(env):  # noqa: F811
     login = svc.authenticate(f"manager@{domain}", "a long manager passphrase 1")
     assert login.ok and dict(login.memberships)[first["tenant_id"]] == "MANAGER"
     assert svc.authenticate(f"employee@{domain}", first["accounts"]["employee"]["password"]).ok
+
+
+def test_slice01_demo_process_runs_the_approved_restart_by_itself(s, tmp_path):
+    """`python -m nexus_api.web` runs the scheduler in the same process against the API's own simulated server,
+    so an approved restart reaches VERIFIED without anyone calling the worker by hand."""
+    from nexus_api.audit.anchor import DirectoryAnchorStore
+    from nexus_api.scheduler import build_jobs
+    from nexus_api.web.__main__ import start_background_scheduler
+
+    class Quiet:
+        def send(self, alert):
+            return True
+
+    iid, run = to_approval(s)
+    fresh_totp(s, s.mgr)
+    stop = start_background_scheduler(
+        s.server, builder=lambda executor, channel: build_jobs(executor=executor,
+                                                               anchor_store=DirectoryAnchorStore(tmp_path),
+                                                               channel=Quiet()))
+    try:
+        assert decide(s.mgr, iid, run).status_code == 200
+        deadline = time.monotonic() + 30
+        while state_of(s, iid)["state"] != "VERIFIED" and time.monotonic() < deadline:
+            time.sleep(0.5)
+    finally:
+        stop()
+    assert state_of(s, iid) == {"incident_id": iid, "state": "VERIFIED", "incident_status": "CLOSED"}
+    assert s.server.restart_count("payments-api", "PRODUCTION") == 1
+    assert executions_for(run["approval"]["id"]) == 1
