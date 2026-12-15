@@ -1,7 +1,8 @@
 """FAKE, DETERMINISTIC MODEL for the Phase 2b vertical slice. THIS IS NOT AI AND NOT A LANGUAGE MODEL.
 
 BUILD_PLAN.md, "stub the intelligence, never the controls": routing and investigation follow fixed rules here. Phase 4
-replaces them with real agents behind the same controls (tool gateway, approvals, execution, audit).
+puts them behind the supervisor graph (supervisor.py, D-33): llm.RuleBasedFakeLLM applies these rules as the default
+model, and a real model (Ollama) can take its place behind the same controls.
 
 Incident text is untrusted data, and NOTHING in this module reads it:
 - the route is fixed (the investigation agent is the only route in 2b);
@@ -36,7 +37,7 @@ def search_query(service: str, environment: str, state: str) -> str:
     return f"restart {service} {environment} {state}"
 
 
-def _supports_restart(text: str, service: str) -> bool:
+def supports_restart(text: str, service: str) -> bool:
     lowered = text.lower()
     return "service.restart" in lowered and service in lowered
 
@@ -48,7 +49,7 @@ def recommend(status, hits, service: str) -> Recommendation:
     service was found: the recommendation always cites its evidence."""
     if status.healthy:
         return Recommendation(NO_ACTION, ())
-    evidence = tuple(h.citation.chunk_id for h in hits if _supports_restart(h.text, service))[:MAX_CITATIONS]
+    evidence = tuple(h.citation.chunk_id for h in hits if supports_restart(h.text, service))[:MAX_CITATIONS]
     if not evidence:
         return Recommendation(NO_EVIDENCE, ())
     return Recommendation(RESTART, evidence)

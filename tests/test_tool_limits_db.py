@@ -131,7 +131,7 @@ def approvals(tenant_id):
     ({"max_iterations": 1}, "BUDGET_ITERATIONS", "ROUTED"),
     ({"max_tool_calls": 0}, "BUDGET_TOOL_CALLS", "ROUTED"),
     ({"max_tokens": 0}, "BUDGET_TOKENS", "REPORTED"),
-    ({"max_tokens": 5}, "BUDGET_TOKENS", "ROUTED"),
+    ({"max_tokens": 5}, "BUDGET_TOKENS", "REPORTED"),  # the router now sends a prompt (D-33); ROUTED: test_supervisor_db
 ])
 def test_investigation_over_budget_stops_the_run_audited_with_no_proposal(s, budget, code, from_state):
     iid = report(s)
