@@ -16,6 +16,7 @@ from nexus_api.identity.service import FAILED, ROLES, IdentityError, IdentitySer
 SESSION_ABSOLUTE_HOURS = 12
 SESSION_IDLE_MINUTES = 30
 RESET_TOKEN_MINUTES = 30
+FRESH_MINUTES = 5  # sensitive actions need a password AND an MFA check within this window (AUTHZ-02, MFA-06)
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,8 @@ class SessionInfo:
     role: str
     # set only if this session passed TOTP AFTER the user's current factor was activated (D-03)
     mfa_verified_at: datetime | None = None
+    reauth_recent: bool = False  # password re-entered within FRESH_MINUTES
+    mfa_recent: bool = False     # TOTP passed within FRESH_MINUTES, against the current factor
 
 
 def new_secret() -> str:
@@ -65,21 +68,26 @@ class SessionService(IdentityService):
         with self._conn() as c:
             row = c.execute(
                 "SELECT s.id, s.user_id, s.tenant_id, m.role, "
-                "CASE WHEN f.status = 'ACTIVE' AND f.activated_at <= s.mfa_verified_at THEN s.mfa_verified_at END "
+                "CASE WHEN f.status = 'ACTIVE' AND f.activated_at <= s.mfa_verified_at THEN s.mfa_verified_at END, "
+                "coalesce(s.reauth_at > now() - make_interval(mins => %s), false), "
+                "coalesce(f.status = 'ACTIVE' AND f.activated_at <= s.mfa_verified_at "
+                "         AND s.mfa_verified_at > now() - make_interval(mins => %s), false) "
                 "FROM sessions s "
                 "JOIN users u ON u.id = s.user_id AND u.status = 'active' "
                 "JOIN tenants t ON t.id = s.tenant_id AND t.status = 'active' "
                 "JOIN memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id "
                 "LEFT JOIN mfa_factors f ON f.user_id = s.user_id "
                 "WHERE s.token_hash = %s AND s.revoked_at IS NULL AND s.expires_at > now() "
-                "AND s.last_seen_at > now() - make_interval(mins => %s)", (digest(raw), SESSION_IDLE_MINUTES)).fetchone()
+                "AND s.last_seen_at > now() - make_interval(mins => %s)",
+                (FRESH_MINUTES, FRESH_MINUTES, digest(raw), SESSION_IDLE_MINUTES)).fetchone()
             if not row:
                 return None
             c.execute("UPDATE sessions SET last_seen_at = now() WHERE id = %s", (row[0],))
             return SessionInfo(*row)
 
-    def authorize(self, raw: str, permission: str) -> SessionInfo:
-        """The single check for a permission. Stable codes: SESSION_INVALID, FORBIDDEN, MFA_REQUIRED (MFA-01, MFA-02)."""
+    def authorize(self, raw: str, permission: str, fresh: bool = False) -> SessionInfo:
+        """The single check for a permission. Stable codes: SESSION_INVALID, FORBIDDEN, MFA_REQUIRED (MFA-01, MFA-02),
+        and with fresh=True REAUTH_REQUIRED unless the password and the MFA code were both given in the last 5 minutes."""
         info = self.validate(raw)
         if info is None:
             raise IdentityError("SESSION_INVALID")
@@ -87,7 +95,22 @@ class SessionService(IdentityService):
             raise IdentityError("FORBIDDEN")
         if permissions.requires_mfa(permission) and info.mfa_verified_at is None:
             raise IdentityError("MFA_REQUIRED")
+        if fresh and not (info.reauth_recent and info.mfa_recent):
+            raise IdentityError("REAUTH_REQUIRED")
         return info
+
+    def reauthenticate(self, raw: str, password: str) -> None:
+        """Re-enter the password before a sensitive action (AUTHZ-02). Fresh MFA comes from /auth/mfa/verify."""
+        info = self.validate(raw)
+        if info is None:
+            raise IdentityError("SESSION_INVALID")
+        with self._conn() as c, c.transaction():
+            stored = c.execute("SELECT password_hash FROM users WHERE id = %s", (info.user_id,)).fetchone()[0]
+            if not passwords.verify_password(stored, password):
+                raise IdentityError(FAILED.code)
+            c.execute("UPDATE sessions SET reauth_at = now() WHERE id = %s", (info.session_id,))
+            self._audit(c, info.tenant_id, "REAUTHENTICATED", actor_id=info.user_id, target_type="session",
+                        target_id=info.session_id)
 
     def revoke(self, raw: str, reason: str = "LOGOUT") -> bool:
         with self._conn() as c, c.transaction():
@@ -141,7 +164,7 @@ class SessionService(IdentityService):
 
     def set_role(self, actor_session: str, target_user_id: uuid.UUID, role: str) -> None:
         """Only an ORG_ADMIN of the same tenant who passed MFA, never on themselves (AUTHZ-02). The target's sessions are revoked (SESS-01)."""
-        actor = self.authorize(actor_session, "role.manage")  # ORG_ADMIN with MFA
+        actor = self.authorize(actor_session, "role.manage", fresh=True)  # ORG_ADMIN, password and MFA in the last 5 min
         if actor.user_id == target_user_id:
             raise IdentityError("FORBIDDEN")
         if role not in ROLES:

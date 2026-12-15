@@ -311,6 +311,7 @@ def test_role_change_is_audited_with_its_business_change_and_a_refused_change_is
     tok = svc.create_session(admin, tenant)
     b32, _ = svc.begin_enrollment(tok)
     tok, _ = svc.confirm_enrollment(tok, totp(base64.b32decode(b32), int(time.time()) // 30))
+    svc.reauthenticate(tok, "correct horse battery staple")
     svc.set_role(tok, emp, "MANAGER")
     with pytest.raises(Exception, match="NOT_A_MEMBER"):
         svc.set_role(tok, uuid.uuid4(), "MANAGER")

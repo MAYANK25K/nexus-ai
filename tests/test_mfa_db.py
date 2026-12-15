@@ -77,6 +77,7 @@ class Person:
         assert uri.startswith("otpauth://totp/") and f"secret={b32}" in uri
         self.secret = base64.b32decode(b32)
         self.tok, self.recovery = self.svc.confirm_enrollment(self.tok, self.code(clock))
+        self.svc.reauthenticate(self.tok, PASSWORD)
         clock.t += 30  # the enrollment code's step is used up
         return self
 
