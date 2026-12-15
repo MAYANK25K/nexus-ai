@@ -1,6 +1,6 @@
 """The ONLY place that creates a LangSmith client or traces anything (layers 1, 4 and 6).
 
-What the spike found about the pinned SDK (langsmith 0.16.8), proven by tests/test_langsmith_privacy.py:
+What the spike found about the pinned SDK (langsmith 0.16.8, re-proven on 0.16.12), proven by tests/test_langsmith_privacy.py:
 - hide_inputs, hide_outputs and hide_metadata cover inputs, outputs and metadata.
 - They do NOT cover: tags, error text, attachments, run names or streamed events.
 - process_buffered_run_ops sees every run just before it is sent, so it is our last line of defence.

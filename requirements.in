@@ -2,8 +2,10 @@
 # (docs/PHASE0_REVIEW_CHECKLIST.md, section B). requirements.lock is generated from this file.
 langgraph==1.2.25
 langgraph-checkpoint==4.3.2
-langgraph-checkpoint-postgres==3.2.1
-langsmith==0.16.8
+langgraph-checkpoint-postgres==3.3.0
+# pinned directly: 0.4.17 is the first release on meteorjson instead of the unpatched orjson (decision D-22)
+langgraph-sdk==0.4.17
+langsmith==0.16.12
 langchain-core==1.9.1
 psycopg[binary]==3.3.9
 psycopg-pool==3.3.3

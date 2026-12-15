@@ -38,8 +38,9 @@ def test_every_locked_package_is_pinned_to_one_exact_version():
 
 def test_phase0_pins_are_present():
     locked = lock_entries("requirements.lock")
-    wanted = {"langgraph": "1.2.25", "langgraph-checkpoint": "4.3.2",
-              "langgraph-checkpoint-postgres": "3.2.1", "langsmith": "0.16.8"}
+    # langgraph-checkpoint-postgres, langgraph-sdk and langsmith moved for D-22 (orjson -> meteorjson)
+    wanted = {"langgraph": "1.2.25", "langgraph-checkpoint": "4.3.2", "langgraph-checkpoint-postgres": "3.3.0",
+              "langgraph-sdk": "0.4.17", "langsmith": "0.16.12"}
     for pkg, version in wanted.items():
         assert any(line.startswith(f"{pkg}=={version}") for line in locked), f"{pkg} {version} missing"
 
@@ -63,3 +64,10 @@ def test_secrets_are_ignored_by_git_and_have_no_default_password():
 def test_database_image_is_pinned_by_digest():
     compose = (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8")
     assert re.search(r"image:\s*\S+@sha256:[0-9a-f]{64}", compose), "pin the image by its sha256 digest"
+
+
+def test_unpatched_orjson_stays_out_of_the_lock():
+    # Decision D-22: orjson 3.13.0 has PYSEC-2026-4403 to 4406 and no fixed release. Our dependencies moved to the
+    # meteorjson fork; if orjson comes back through a new dependency, review D-22 before accepting it.
+    for name in LOCKS:
+        assert not re.search(r"^orjson==", (ROOT / name).read_text(encoding="utf-8"), re.M), f"{name}: orjson is back"
