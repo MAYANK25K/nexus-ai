@@ -81,6 +81,15 @@ def run() -> None:
         apply_sql(conn, "012_audit_anchor.sql")
         apply_sql(conn, "013_document_files.sql")
         apply_sql(conn, "014_executions.sql")
+        # pgvector is not a trusted extension, so the bootstrap superuser creates it, inside schema app so the
+        # runtime roles (search_path = app) resolve the vector type and operators.
+        conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA app")
+        # A database made before Phase 3 may already have the extension in another schema (for example public);
+        # then CREATE ... IF NOT EXISTS does nothing, so move it where the runtime roles look for it.
+        if conn.execute("SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
+                        "WHERE e.extname = 'vector'").fetchone()[0] != "app":
+            conn.execute("ALTER EXTENSION vector SET SCHEMA app")
+        apply_sql(conn, "015_knowledge.sql")
 
 
 def apply_sql(conn, name: str) -> None:
