@@ -1,0 +1,249 @@
+"""The HTTP API for identity (Phase 2, step 2.4).
+
+Every route declares exactly one access policy through `policy(...)`: "public", "authenticated" or a permission from
+identity/permissions.py. tests/test_api_db.py walks every route and checks it against every role (AUTHZ-01), so a route
+added without a policy fails CI. Errors are stable codes, never data. Objects of another tenant answer 404 (AUTHZ-03).
+"""
+import os
+import uuid
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from db.conn import connect
+from nexus_api.identity.mfa import MfaService
+from nexus_api.identity.passwords import WeakPassword
+from nexus_api.identity.ratelimit import RateLimiter
+from nexus_api.identity.service import IdentityError
+from nexus_api.web.security import (
+    SESSION_COOKIE, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, set_session_cookie,
+)
+
+PUBLIC, AUTHENTICATED = "public", "authenticated"
+
+STATUS = {
+    "SESSION_INVALID": 401, "INVALID_CREDENTIALS": 401,
+    "FORBIDDEN": 403, "MFA_REQUIRED": 403,
+    "NOT_A_MEMBER": 404, "NOT_FOUND": 404,
+    "MFA_ALREADY_ENROLLED": 409,
+}
+
+
+class RateLimited(Exception):
+    def __init__(self, retry_after: int):
+        self.retry_after = retry_after
+
+
+def policy(name: str):
+    """A dependency that enforces one access policy and carries its name for the route matrix test."""
+    def dependency(request: Request):
+        if name == PUBLIC:
+            return None
+        raw = request.cookies.get(SESSION_COOKIE)
+        if raw is None:
+            raise IdentityError("SESSION_INVALID")
+        svc = request.app.state.svc
+        if name == AUTHENTICATED:
+            info = svc.validate(raw)
+            if info is None:
+                raise IdentityError("SESSION_INVALID")
+            return info
+        return svc.authorize(raw, name)
+    dependency.policy = name
+    return dependency
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class LoginIn(Body):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=1024)  # longer than the policy allows, so the policy answers with its own code
+    tenant_id: uuid.UUID | None = None
+
+
+class CodeIn(Body):
+    code: str = Field(max_length=64)
+
+
+class PasswordChangeIn(Body):
+    old_password: str = Field(max_length=1024)
+    new_password: str = Field(max_length=1024)
+
+
+class ResetRequestIn(Body):
+    email: str = Field(max_length=254)
+
+
+class ResetConfirmIn(Body):
+    token: str = Field(max_length=200)
+    new_password: str = Field(max_length=1024)
+
+
+class RoleIn(Body):
+    role: str = Field(max_length=40)
+
+
+def _drop_mail(email: str, token: str) -> None:
+    """No mail system yet: the reset link is discarded, never logged. A real sender replaces this."""
+
+
+def create_app(settings: WebSettings | None = None, svc: MfaService | None = None,
+               limiter: RateLimiter | None = None, mailer=_drop_mail) -> FastAPI:
+    settings = settings or WebSettings.from_env()
+    local = settings.environment == "local"
+    app = FastAPI(title="NEXUS AI", docs_url="/docs" if local else None, redoc_url=None,
+                  openapi_url="/openapi.json" if local else None)
+    app.state.settings, app.state.mailer = settings, mailer
+    app.state.svc = svc or MfaService()
+    app.state.limiter = limiter or RateLimiter()
+    app.add_middleware(SecurityMiddleware, settings=settings)
+
+    @app.exception_handler(IdentityError)
+    async def identity_error(request, exc):
+        code = str(exc)
+        return JSONResponse({"code": code}, status_code=STATUS.get(code, 400))
+
+    @app.exception_handler(WeakPassword)
+    async def weak_password(request, exc):
+        return JSONResponse({"code": str(exc)}, status_code=400)
+
+    @app.exception_handler(RateLimited)
+    async def rate_limited(request, exc):
+        return JSONResponse({"code": "RATE_LIMITED"}, status_code=429, headers={"Retry-After": str(exc.retry_after)})
+
+    def ip_of(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def check(*keys) -> None:
+        wait = max(app.state.limiter.retry_after(kind, value) for kind, value in keys)
+        if wait:
+            raise RateLimited(wait)
+
+    def with_session(raw: str, payload: dict, status: int = 200) -> JSONResponse:
+        response = JSONResponse({**payload, "csrf_token": csrf_token(settings, raw)}, status_code=status)
+        set_session_cookie(response, raw)
+        return response
+
+    def limited_secret(request: Request, info, action):
+        """Run an MFA, recovery or password check under the per-user limit (AUTH-04)."""
+        key = ("USER_SECRET", str(info.user_id))
+        check(key)
+        try:
+            result = action(request.cookies[SESSION_COOKIE])
+        except IdentityError as exc:
+            if str(exc) in ("MFA_INVALID", "INVALID_CREDENTIALS"):
+                app.state.limiter.fail(*key)
+            raise
+        app.state.limiter.clear(*key)
+        return result
+
+    # ---- public --------------------------------------------------------------------------------------------
+    @app.get("/health")
+    def health(_=Depends(policy(PUBLIC))):
+        return {"ok": True}
+
+    @app.post("/auth/login")
+    def login(body: LoginIn, request: Request, _=Depends(policy(PUBLIC))):
+        ip, account = ip_of(request), body.email.strip().lower()
+        check(("LOGIN_IP", ip), ("LOGIN_ACCOUNT", account))  # before any hashing: a blocked caller learns nothing
+        svc, limiter = app.state.svc, app.state.limiter
+        result = svc.authenticate(body.email, body.password)
+        tenants = [t for t, _ in result.memberships]
+        if not result.ok or not tenants:
+            limiter.fail("LOGIN_IP", ip)
+            limiter.fail("LOGIN_ACCOUNT", account)
+            raise IdentityError("INVALID_CREDENTIALS")
+        limiter.clear("LOGIN_ACCOUNT", account)
+        if body.tenant_id is None and len(tenants) > 1:
+            return JSONResponse({"code": "TENANT_REQUIRED", "tenants": [str(t) for t in tenants]}, status_code=400)
+        tenant = body.tenant_id or tenants[0]
+        if tenant not in tenants:
+            raise IdentityError("NOT_A_MEMBER")
+        old = request.cookies.get(SESSION_COOKIE)
+        if old:
+            svc.revoke(old, "REPLACED_BY_LOGIN")
+        raw = svc.create_session(result.user_id, tenant)
+        role = dict(result.memberships)[tenant]
+        return with_session(raw, {"tenant_id": str(tenant), "role": role, "mfa_enrolled": svc.mfa_enrolled(result.user_id)})
+
+    @app.post("/auth/password/reset/request", status_code=202)
+    def reset_request(body: ResetRequestIn, request: Request, _=Depends(policy(PUBLIC))):
+        key = ("RESET_IP", ip_of(request))
+        check(key)
+        app.state.limiter.fail(*key)  # every request counts: this endpoint sends mail
+        token = app.state.svc.request_reset(body.email)
+        if token:
+            app.state.mailer(body.email.strip().lower(), token)
+        return {"ok": True}  # the same answer whether the account exists or not (AUTH-02)
+
+    @app.post("/auth/password/reset/confirm", status_code=204)
+    def reset_confirm(body: ResetConfirmIn, request: Request, _=Depends(policy(PUBLIC))):
+        key = ("RESET_IP", ip_of(request))
+        check(key)
+        if not app.state.svc.reset_password(body.token, body.new_password):
+            app.state.limiter.fail(*key)
+            raise IdentityError("TOKEN_INVALID")
+        return Response(status_code=204)
+
+    # ---- any signed-in user --------------------------------------------------------------------------------
+    @app.get("/me")
+    def me(request: Request, info=Depends(policy(AUTHENTICATED))):
+        return {"user_id": str(info.user_id), "tenant_id": str(info.tenant_id), "role": info.role,
+                "mfa_verified": info.mfa_verified_at is not None,
+                "mfa_enrolled": app.state.svc.mfa_enrolled(info.user_id),
+                "csrf_token": csrf_token(settings, request.cookies[SESSION_COOKIE])}
+
+    @app.post("/auth/logout", status_code=204)
+    def logout(request: Request, _=Depends(policy(AUTHENTICATED))):
+        app.state.svc.revoke(request.cookies[SESSION_COOKIE])
+        response = Response(status_code=204)
+        clear_session_cookie(response)
+        return response
+
+    @app.post("/auth/mfa/verify")
+    def mfa_verify(body: CodeIn, request: Request, info=Depends(policy(AUTHENTICATED))):
+        raw = limited_secret(request, info, lambda s: app.state.svc.verify_totp(s, body.code))
+        return with_session(raw, {"mfa_verified": True})
+
+    @app.post("/auth/mfa/enroll/begin")
+    def mfa_enroll_begin(request: Request, _=Depends(policy(AUTHENTICATED))):
+        secret, uri = app.state.svc.begin_enrollment(request.cookies[SESSION_COOKIE])
+        return {"secret": secret, "otpauth_uri": uri}
+
+    @app.post("/auth/mfa/enroll/confirm")
+    def mfa_enroll_confirm(body: CodeIn, request: Request, info=Depends(policy(AUTHENTICATED))):
+        raw, codes = limited_secret(request, info, lambda s: app.state.svc.confirm_enrollment(s, body.code))
+        return with_session(raw, {"recovery_codes": codes})
+
+    @app.post("/auth/mfa/recovery")
+    def mfa_recovery(body: CodeIn, request: Request, info=Depends(policy(AUTHENTICATED))):
+        raw = limited_secret(request, info, lambda s: app.state.svc.use_recovery_code(s, body.code))
+        return with_session(raw, {"mfa_verified": False})
+
+    @app.post("/auth/password/change")
+    def password_change(body: PasswordChangeIn, request: Request, info=Depends(policy(AUTHENTICATED))):
+        raw = limited_secret(request, info, lambda s: app.state.svc.change_password(s, body.old_password, body.new_password))
+        return with_session(raw, {"ok": True})
+
+    # ---- permissions ---------------------------------------------------------------------------------------
+    @app.put("/admin/users/{user_id}/role", status_code=204)
+    def set_role(user_id: uuid.UUID, body: RoleIn, request: Request, _=Depends(policy("role.manage"))):
+        app.state.svc.set_role(request.cookies[SESSION_COOKIE], user_id, body.role)
+        return Response(status_code=204)
+
+    @app.get("/documents/{doc_id}")
+    def get_document(doc_id: uuid.UUID, info=Depends(policy("knowledge.read"))):
+        # Runtime role under forced row security: another tenant's document simply does not exist here (AUTHZ-03).
+        with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:
+            c.autocommit = True
+            with c.transaction():
+                c.execute("SELECT set_config('app.tenant_id', %s, true)", (str(info.tenant_id),))
+                row = c.execute("SELECT id, title FROM documents WHERE id = %s", (doc_id,)).fetchone()
+        if row is None:
+            raise IdentityError("NOT_FOUND")
+        return {"id": str(row[0]), "title": row[1]}
+
+    return app
