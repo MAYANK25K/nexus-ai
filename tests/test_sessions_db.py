@@ -2,8 +2,11 @@
 
 Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
 """
+import base64
 import os
+import secrets
 import threading
+import time
 import uuid
 
 import pytest
@@ -11,8 +14,9 @@ import pytest
 from db.conn import connect, connect_admin, load_env
 from db.setup import run as run_setup
 from nexus_api.identity import passwords
+from nexus_api.identity.mfa import MfaService, totp
 from nexus_api.identity.service import FAILED, IdentityError
-from nexus_api.identity.sessions import SessionService, digest
+from nexus_api.identity.sessions import digest
 
 PASSWORD = "correct horse battery staple"
 NEW_PASSWORD = "another long passphrase 42"
@@ -33,7 +37,14 @@ def env():
 
 @pytest.fixture
 def svc(env):
-    return SessionService()
+    return MfaService(mfa_key=secrets.token_bytes(32))
+
+
+def enroll(svc, tok):
+    """Enroll TOTP for the session's user; returns the new MFA-verified session (role changes need MFA since step 2.3)."""
+    b32, _ = svc.begin_enrollment(tok)
+    new, _ = svc.confirm_enrollment(tok, totp(base64.b32decode(b32), int(time.time()) // 30))
+    return new
 
 
 class World:
@@ -45,7 +56,7 @@ class World:
         self.admin, self.emp = svc.create_user(self.admin_email, PASSWORD), svc.create_user(self.emp_email, PASSWORD)
         svc.add_member(self.tenant, self.admin, "ORG_ADMIN")
         svc.add_member(self.tenant, self.emp, "EMPLOYEE")
-        self.admin_tok = svc.create_session(self.admin, self.tenant)
+        self.admin_tok = enroll(svc, svc.create_session(self.admin, self.tenant))
         self.emp_tok = svc.create_session(self.emp, self.tenant)
 
 
@@ -126,7 +137,7 @@ def test_sess01_and_authz02_role_change(svc, w):
     out_admin = svc.create_user(f"o-{uuid.uuid4().hex[:8]}@example.test", PASSWORD)
     svc.add_member(outsider_tenant, out_admin, "ORG_ADMIN")
     with pytest.raises(IdentityError, match="NOT_A_MEMBER"):
-        svc.set_role(svc.create_session(out_admin, outsider_tenant), w.emp, "MANAGER")  # admin of ANOTHER tenant
+        svc.set_role(enroll(svc, svc.create_session(out_admin, outsider_tenant)), w.emp, "MANAGER")  # admin of ANOTHER tenant
     assert svc.validate(w.emp_tok).role == "EMPLOYEE"
     svc.set_role(w.admin_tok, w.emp, "MANAGER")
     assert svc.validate(w.emp_tok) is None, "the target's sessions are revoked when the role changes"
