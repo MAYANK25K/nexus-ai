@@ -7,8 +7,10 @@ hash) -> a Manager decides -> the approval is consumed and the execution queued 
 the SIMULATED restart once and verifies it -> the run becomes VERIFIED, FAILED or UNKNOWN.
 
 Rules:
-- Routing and investigation are the fixed fake model in fake_model.py. Incident text is stored as data and never read
-  by it, so the text cannot choose a tool, a target or a risk.
+- Routing, investigation and the remediation draft are the supervisor graph (supervisor.py, decision D-33) with the
+  LLM chosen by NEXUS_LLM (the deterministic fake by default). The incident text reaches a model only as delimited,
+  untrusted data; the target, the tool calls, the allowed routes and the evidence check stay in code, so the text
+  cannot choose a tool, a target or a risk, and a RESTART needs evidence retrieved in the same run (AI-13).
 - Every move of a run is a conditional UPDATE on its current state, audited in the same transaction as
   WORKFLOW_<NEW STATE>; the trigger in 016_workflow_runs.sql refuses any other move, even for the owner.
 - Moving to AWAITING_APPROVAL happens inside the approval request's transaction, and moving to EXECUTING inside the
@@ -17,11 +19,14 @@ Rules:
 - After a decision or the worker, the run follows the approval and the execution (`sync`): REJECTED, EXPIRED,
   VERIFIED (execution SUCCEEDED, which the worker records only after a healthy check), FAILED or UNKNOWN. UNKNOWN is
   never retried automatically.
-- Budgets (TOOL-04, decision D-32): every agent step of investigate and request_action charges a RunBudget (iterations,
-  tool calls through the gateway, estimated tokens). Passing any cap stops the run: REPORTED, ROUTED or INVESTIGATED
-  -> STOPPED with a stop_code (BUDGET_ITERATIONS, BUDGET_TOOL_CALLS, BUDGET_TOKENS), audited as WORKFLOW_STOPPED, and
-  no approval is ever requested for a stopped run. A budget lives for one request here (investigate, request_action):
-  the counters are not stored between requests. The real supervisor runs a whole graph with ONE RunBudget.
+- Budgets (TOOL-04, decisions D-32, D-33): ONE RunBudget per run. Every agent step, gateway call and model attempt
+  is charged, and what the run has spent is stored with it (spent_*, migration 020, never decreasing), so
+  request_action and a retried investigate carry on the same budget. Passing any cap stops the run: REPORTED, ROUTED
+  or INVESTIGATED -> STOPPED with a stop_code (BUDGET_ITERATIONS, BUDGET_TOOL_CALLS, BUDGET_TOKENS), audited as
+  WORKFLOW_STOPPED, and no approval is ever requested for a stopped run.
+- A model failure (MODEL_OUTPUT_INVALID after the bounded retry, MODEL_UNAVAILABLE) or a refused route
+  (ROUTE_NOT_ALLOWED) refuses the request, audited, with nothing proposed; the run keeps its state and its spent budget,
+  so retries are bounded by the budget.
 - Refusals (wrong state, missing incident, tool refusal) are audited as WORKFLOW_REFUSED with a code and raised as
   WorkflowError. Approval refusals are audited by the approvals service itself.
 
@@ -49,6 +54,8 @@ from nexus_api.knowledge.retrieval import Retriever, default_embedder
 from nexus_api.tools.budget import BUDGET_CODES, BudgetExceeded, RunBudget, estimate_tokens
 from nexus_api.tools.gateway import ActionProposal, ToolError, ToolGateway, ToolResult
 from nexus_api.workflow import fake_model
+from nexus_api.workflow.llm import LLM, llm_from_env
+from nexus_api.workflow.supervisor import INVESTIGATION, ROUTER, RunContext, Supervisor, SupervisorError
 
 INVESTIGATION_AGENT = "investigation"  # may call service.status only (AGENT_ALLOWLISTS)
 REMEDIATION_AGENT = "remediation"      # may propose service.restart
@@ -97,9 +104,14 @@ SELECT_VIEW = (
     "LEFT JOIN executions e ON e.tenant_id = r.tenant_id AND e.id = r.execution_id "
     "WHERE r.incident_id = %s")
 SELECT_LOCKED = ("SELECT r.id, r.state, r.approval_id, r.execution_id, i.reporter_id, r.service, r.environment, "
-                 "r.recommendation FROM workflow_runs r "
+                 "r.recommendation, r.spent_iterations, r.spent_tool_calls, r.spent_tokens FROM workflow_runs r "
                  "JOIN incidents i ON i.tenant_id = r.tenant_id AND i.id = r.incident_id "
                  "WHERE r.incident_id = %s FOR UPDATE OF r")
+SELECT_START = ("SELECT r.id, r.state, r.spent_iterations, r.spent_tool_calls, r.spent_tokens, i.title, i.description "
+                "FROM workflow_runs r JOIN incidents i ON i.tenant_id = r.tenant_id AND i.id = r.incident_id "
+                "WHERE r.incident_id = %s")
+SPEND = ("UPDATE workflow_runs SET spent_iterations = GREATEST(spent_iterations, %s), "
+         "spent_tool_calls = GREATEST(spent_tool_calls, %s), spent_tokens = GREATEST(spent_tokens, %s) WHERE id = %s")
 INSERT_INCIDENT = "INSERT INTO incidents (id, tenant_id, reporter_id, title, description) VALUES (%s, %s, %s, %s, %s)"
 INSERT_RUN = "INSERT INTO workflow_runs (id, tenant_id, incident_id) VALUES (%s, %s, %s)"
 STOP = ("UPDATE workflow_runs SET state = 'STOPPED', stop_code = %s "
@@ -138,13 +150,14 @@ class WorkflowService:
     def __init__(self, sessions: SessionService, gateway: ToolGateway, approvals: ApprovalService,
                  executions: ExecutionService, *, app_password: str | None = None,
                  audit_keys: audit.AuditKeys | None = None, embedder=None,
-                 budget_factory: Callable[[], RunBudget] = RunBudget):
+                 budget_factory: Callable[[], RunBudget] = RunBudget, llm: LLM | None = None):
         self._sessions, self._gateway = sessions, gateway
         self._approvals, self._executions = approvals, executions
         self._password = app_password or os.environ["NEXUS_APP_PASSWORD"]
         self._audit_keys = audit_keys
         self._embedder = embedder
         self._budget_factory = budget_factory
+        self._llm = llm if llm is not None else llm_from_env()
 
     # ---- plumbing --------------------------------------------------------------------------------------------
     @contextmanager
@@ -170,8 +183,11 @@ class WorkflowService:
         except IdentityError as exc:
             raise WorkflowError(str(exc)) from None
 
-    def _refuse(self, info: SessionInfo, incident_id: uuid.UUID | None, op: str, code: str) -> WorkflowError:
+    def _refuse(self, info: SessionInfo, incident_id: uuid.UUID | None, op: str, code: str,
+                run_id: uuid.UUID | None = None, budget: RunBudget | None = None) -> WorkflowError:
         with self._tenant_tx(info.tenant_id) as c:
+            if run_id is not None and budget is not None:
+                self._spend(c, run_id, budget)
             self._audit(c, info.tenant_id, "WORKFLOW_REFUSED", "incident", incident_id, info.user_id, op=op, code=code)
         return WorkflowError(code)
 
@@ -186,9 +202,16 @@ class WorkflowService:
             c.execute(CLOSE_INCIDENT, (incident_id,))
         return True
 
+    @staticmethod
+    def _spend(c, run_id: uuid.UUID, budget: RunBudget) -> None:
+        """Store what the run has spent (only ever grows; the database refuses a decrease)."""
+        spent = budget.snapshot()
+        c.execute(SPEND, (spent["iterations"], spent["tool_calls"], spent["tokens"], run_id))
+
     def _stop(self, c, info: SessionInfo, run_id: uuid.UUID, incident_id: uuid.UUID, old: str, code: str,
               budget: RunBudget, op: str) -> None:
         """End the run on a budget (TOOL-04), in the caller's transaction. Nothing is proposed for a stopped run."""
+        self._spend(c, run_id, budget)
         if not self._move(c, info.tenant_id, run_id, incident_id, old, "STOPPED", info.user_id, STOP, (code, run_id),
                           stop_code=code, op=op, **budget.snapshot()):
             raise WorkflowError("STATE_CONFLICT")
@@ -249,58 +272,57 @@ class WorkflowService:
     def investigate(self, raw: str, incident_id, service, environment) -> RunView:
         info = self._authorize(raw, "incident.investigate")
         iid = _as_uuid(incident_id)
-        budget = self._budget_factory()
-        stopped = None
         with self._tenant_tx(info.tenant_id) as c:
-            row = self._locked(c, iid)
-            code = None if row else "NOT_FOUND"
-            if row and row[1] not in ("REPORTED", "ROUTED"):
-                code = "STATE_CONFLICT"
-            if row and row[1] == "REPORTED" and not code:  # the router agent (fake model): fixed route, text unread
-                try:
-                    budget.charge_iteration()
-                    budget.charge_tokens(estimate_tokens(fake_model.route()))
-                except BudgetExceeded as exc:
-                    stopped = exc.code
-                    self._stop(c, info, row[0], iid, "REPORTED", stopped, budget, "INVESTIGATE")
-                else:
-                    route = fake_model.route()
-                    self._move(c, info.tenant_id, row[0], iid, "REPORTED", "ROUTED", info.user_id, ROUTE,
-                               (route, row[0]), route=route)
+            row = c.execute(SELECT_START, (iid,)).fetchone() if iid else None
+        code = "NOT_FOUND" if row is None else "STATE_CONFLICT" if row[1] not in ("REPORTED", "ROUTED") else None
         if code:
             raise self._refuse(info, iid, "INVESTIGATE", code)
-        if stopped:
-            raise WorkflowError(stopped)
-        run_id = row[0]
-        # The investigation agent: one step, one READ tool through the gateway (allowlist, permission, strict
-        # arguments, limits, audit). The budget is charged for the step, then by the gateway for the call.
-        try:
-            budget.charge_iteration()
-        except BudgetExceeded as exc:
-            raise self._stopped(info, run_id, iid, "ROUTED", exc.code, budget, "INVESTIGATE") from None
-        try:
+        run_id, first_state = row[0], row[1]
+        budget = self._budget_factory().restore(row[2], row[3], row[4])  # one budget for the whole run
+
+        def call_status():
+            # The investigation agent's one READ tool, through the gateway (allowlist, permission, strict arguments
+            # and output, limits, audit). The target is the IT Operator's, never a model's.
             result = self._gateway.call(info, INVESTIGATION_AGENT, STATUS_TOOL,
                                         {"service": service, "environment": environment}, correlation_id=run_id,
                                         budget=budget)
+            if not isinstance(result, ToolResult):
+                raise ToolError("TOOL_FAILED")
+            return result
+
+        def routed(route: str) -> None:
+            with self._tenant_tx(info.tenant_id) as c:
+                self._spend(c, run_id, budget)
+                if not self._move(c, info.tenant_id, run_id, iid, "REPORTED", "ROUTED", info.user_id, ROUTE,
+                                  (route, run_id), route=route):
+                    raise WorkflowError("STATE_CONFLICT")
+
+        ctx = RunContext(run_id=run_id, service=service if isinstance(service, str) else "",
+                         environment=environment if isinstance(environment, str) else "",
+                         incident_title=row[5], incident_text=row[6], budget=budget, call_status=call_status,
+                         search=lambda query: self._search(info, query), on_routed=routed,
+                         start=ROUTER if first_state == "REPORTED" else INVESTIGATION)
+        state = lambda: "ROUTED" if first_state == "ROUTED" or ctx.route else "REPORTED"  # noqa: E731
+        try:
+            outcome = Supervisor(self._llm).run(ctx)
+        except BudgetExceeded as exc:
+            raise self._stopped(info, run_id, iid, state(), exc.code, budget, "INVESTIGATE") from None
         except ToolError as exc:
             if exc.code in BUDGET_CODES:
-                raise self._stopped(info, run_id, iid, "ROUTED", exc.code, budget, "INVESTIGATE") from None
-            raise self._refuse(info, iid, "INVESTIGATE", exc.code) from None
-        if not isinstance(result, ToolResult):
-            raise self._refuse(info, iid, "INVESTIGATE", "TOOL_FAILED")
-        status = result.output
-        query = fake_model.search_query(status.service, status.environment, status.state)
-        hits = self._search(info, query)
-        rec = fake_model.recommend(status, hits, status.service)
-        try:  # the model step's tokens are checked BEFORE its result is written
-            budget.charge_tokens(estimate_tokens(query) + estimate_tokens(rec.code))
-        except BudgetExceeded as exc:
-            raise self._stopped(info, run_id, iid, "ROUTED", exc.code, budget, "INVESTIGATE") from None
+                raise self._stopped(info, run_id, iid, state(), exc.code, budget, "INVESTIGATE") from None
+            raise self._refuse(info, iid, "INVESTIGATE", exc.code, run_id, budget) from None
+        except (SupervisorError, WorkflowError) as exc:
+            raise self._refuse(info, iid, "INVESTIGATE", str(exc), run_id, budget) from None
+        status = ctx.status
         with self._tenant_tx(info.tenant_id) as c:
+            self._spend(c, run_id, budget)
             moved = self._move(c, info.tenant_id, run_id, iid, "ROUTED", "INVESTIGATED", info.user_id, INVESTIGATED,
-                               (status.service, status.environment, status.state, rec.code, list(rec.citations),
-                                run_id),
-                               recommendation=rec.code, observed=status.state, citations=len(rec.citations))
+                               (status.service, status.environment, status.state, outcome.recommendation,
+                                list(outcome.citations), run_id),
+                               recommendation=outcome.recommendation, observed=status.state,
+                               citations=len(outcome.citations), proposal_check=outcome.check,
+                               llm=getattr(self._llm, "audit_code", "OTHER"), model_calls=ctx.model_calls,
+                               **budget.snapshot())
         if not moved:
             raise self._refuse(info, iid, "INVESTIGATE", "STATE_CONFLICT")
         return self.view(info.tenant_id, iid)
@@ -326,8 +348,9 @@ class WorkflowService:
             raise self._refuse(info, iid, "REQUEST_ACTION", code)
         run_id, service, environment = row[0], row[5], row[6]
         # The remediation agent proposes the restart at the gateway: ACTION tools are never run there. Its step is
-        # charged to a budget first: a run over budget never gets as far as an approval request.
-        budget = self._budget_factory()
+        # charged to the run's budget first (the same budget the investigation used, restored from the run): a run
+        # over budget never gets as far as an approval request.
+        budget = self._budget_factory().restore(row[8], row[9], row[10])
         try:
             budget.charge_iteration()
             budget.charge_tokens(estimate_tokens(RESTART_TOOL + service + environment))
@@ -340,11 +363,12 @@ class WorkflowService:
         except ToolError as exc:
             if exc.code in BUDGET_CODES:
                 raise self._stopped(info, run_id, iid, "INVESTIGATED", exc.code, budget, "REQUEST_ACTION") from None
-            raise self._refuse(info, iid, "REQUEST_ACTION", exc.code) from None
+            raise self._refuse(info, iid, "REQUEST_ACTION", exc.code, run_id, budget) from None
         if not isinstance(proposal, ActionProposal):
-            raise self._refuse(info, iid, "REQUEST_ACTION", "TOOL_FAILED")
+            raise self._refuse(info, iid, "REQUEST_ACTION", "TOOL_FAILED", run_id, budget)
 
         def attach(c, approval: Approval) -> None:  # inside the approval request's transaction
+            self._spend(c, run_id, budget)
             if not self._move(c, info.tenant_id, run_id, iid, "INVESTIGATED", "AWAITING_APPROVAL", info.user_id,
                               ATTACH_APPROVAL, (approval.id, run_id), approval_id=approval.id, risk=approval.risk):
                 raise WorkflowError("STATE_CONFLICT")  # rolls the approval request back too

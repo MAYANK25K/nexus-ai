@@ -66,6 +66,18 @@ class RunBudget:
     def charge_tokens(self, amount: int) -> None:
         self._charge("tokens", amount, self.max_tokens, BUDGET_TOKENS)
 
+    def restore(self, iterations: int, tool_calls: int, tokens: int) -> "RunBudget":
+        """Carry on a run's budget across requests: start from what the run has already spent (stored with the run).
+        Only a fresh budget may be restored; a run that already spent more than a cap stops at its next charge."""
+        for value in (iterations, tool_calls, tokens):
+            if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 10_000_000:
+                raise ValueError("budget restore invalid")
+        with self._lock:
+            if self.iterations or self.tool_calls or self.tokens or self.stopped:
+                raise ValueError("budget already in use")
+            self.iterations, self.tool_calls, self.tokens = iterations, tool_calls, tokens
+        return self
+
     def snapshot(self) -> dict:
         """Integers only (safe for an audit payload)."""
         return {"iterations": self.iterations, "tool_calls": self.tool_calls, "tokens": self.tokens}
