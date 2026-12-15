@@ -64,6 +64,7 @@ def run() -> None:
         apply_sql(conn, "003_jobs.sql")
         apply_sql(conn, "004_identity.sql")
         apply_sql(conn, "005_sessions.sql")
+        apply_sql(conn, "006_mfa.sql")
 
 
 def apply_sql(conn, name: str) -> None:

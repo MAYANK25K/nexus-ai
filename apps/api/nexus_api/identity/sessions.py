@@ -7,8 +7,9 @@ import hashlib
 import secrets
 import uuid
 from dataclasses import dataclass
+from datetime import datetime
 
-from nexus_api.identity import passwords
+from nexus_api.identity import passwords, permissions
 from nexus_api.identity.service import FAILED, ROLES, IdentityError, IdentityService, normalize_email
 
 SESSION_ABSOLUTE_HOURS = 12
@@ -22,6 +23,8 @@ class SessionInfo:
     user_id: uuid.UUID
     tenant_id: uuid.UUID
     role: str
+    # set only if this session passed TOTP AFTER the user's current factor was activated (D-03)
+    mfa_verified_at: datetime | None = None
 
 
 def new_secret() -> str:
@@ -35,7 +38,11 @@ def digest(raw: str) -> str:
 class SessionService(IdentityService):
     # ---- sessions -------------------------------------------------------------------------------------------
     def create_session(self, user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
-        """Always a NEW session (SESS-01: never reuse an id across login)."""
+        """Always a NEW session (SESS-01: never reuse an id across login). It has NOT passed MFA."""
+        return self._new_session(user_id, tenant_id, mfa_verified=False)
+
+    def _new_session(self, user_id: uuid.UUID, tenant_id: uuid.UUID, mfa_verified: bool) -> str:
+        """Private: only the MFA code path may create an MFA-verified session."""
         raw = new_secret()
         with self._conn() as c:
             ok = c.execute("SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id JOIN tenants t ON t.id = m.tenant_id "
@@ -43,8 +50,9 @@ class SessionService(IdentityService):
                            (user_id, tenant_id)).fetchone()
             if not ok:
                 raise IdentityError("NOT_A_MEMBER")
-            c.execute("INSERT INTO sessions (user_id, tenant_id, token_hash, expires_at) "
-                      "VALUES (%s, %s, %s, now() + make_interval(hours => %s))", (user_id, tenant_id, digest(raw), SESSION_ABSOLUTE_HOURS))
+            c.execute("INSERT INTO sessions (user_id, tenant_id, token_hash, expires_at, mfa_verified_at) "
+                      "VALUES (%s, %s, %s, now() + make_interval(hours => %s), CASE WHEN %s THEN now() END)",
+                      (user_id, tenant_id, digest(raw), SESSION_ABSOLUTE_HOURS, mfa_verified))
         return raw
 
     def validate(self, raw: str) -> SessionInfo | None:
@@ -53,16 +61,30 @@ class SessionService(IdentityService):
             return None
         with self._conn() as c:
             row = c.execute(
-                "SELECT s.id, s.user_id, s.tenant_id, m.role FROM sessions s "
+                "SELECT s.id, s.user_id, s.tenant_id, m.role, "
+                "CASE WHEN f.status = 'ACTIVE' AND f.activated_at <= s.mfa_verified_at THEN s.mfa_verified_at END "
+                "FROM sessions s "
                 "JOIN users u ON u.id = s.user_id AND u.status = 'active' "
                 "JOIN tenants t ON t.id = s.tenant_id AND t.status = 'active' "
                 "JOIN memberships m ON m.user_id = s.user_id AND m.tenant_id = s.tenant_id "
+                "LEFT JOIN mfa_factors f ON f.user_id = s.user_id "
                 "WHERE s.token_hash = %s AND s.revoked_at IS NULL AND s.expires_at > now() "
                 "AND s.last_seen_at > now() - make_interval(mins => %s)", (digest(raw), SESSION_IDLE_MINUTES)).fetchone()
             if not row:
                 return None
             c.execute("UPDATE sessions SET last_seen_at = now() WHERE id = %s", (row[0],))
             return SessionInfo(*row)
+
+    def authorize(self, raw: str, permission: str) -> SessionInfo:
+        """The single check for a permission. Stable codes: SESSION_INVALID, FORBIDDEN, MFA_REQUIRED (MFA-01, MFA-02)."""
+        info = self.validate(raw)
+        if info is None:
+            raise IdentityError("SESSION_INVALID")
+        if permission not in permissions.ROLE_PERMISSIONS.get(info.role, ()):
+            raise IdentityError("FORBIDDEN")
+        if permissions.requires_mfa(permission) and info.mfa_verified_at is None:
+            raise IdentityError("MFA_REQUIRED")
+        return info
 
     def revoke(self, raw: str, reason: str = "LOGOUT") -> bool:
         with self._conn() as c:
@@ -102,11 +124,9 @@ class SessionService(IdentityService):
         return self.create_session(info.user_id, info.tenant_id)
 
     def set_role(self, actor_session: str, target_user_id: uuid.UUID, role: str) -> None:
-        """Only an ORG_ADMIN of the same tenant, never on themselves (AUTHZ-02). The target's sessions are revoked (SESS-01)."""
-        actor = self.validate(actor_session)
-        if actor is None:
-            raise IdentityError("SESSION_INVALID")
-        if actor.role != "ORG_ADMIN" or actor.user_id == target_user_id:
+        """Only an ORG_ADMIN of the same tenant who passed MFA, never on themselves (AUTHZ-02). The target's sessions are revoked (SESS-01)."""
+        actor = self.authorize(actor_session, "role.manage")  # ORG_ADMIN with MFA
+        if actor.user_id == target_user_id:
             raise IdentityError("FORBIDDEN")
         if role not in ROLES:
             raise IdentityError("ROLE_INVALID")
