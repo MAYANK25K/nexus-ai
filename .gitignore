@@ -22,3 +22,5 @@ Thumbs.db
 # Backups and keys: never committed (Step 7)
 backups/
 *.pem
+
+uploads_quarantine/
