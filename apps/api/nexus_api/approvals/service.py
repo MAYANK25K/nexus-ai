@@ -51,7 +51,7 @@ OPTIONAL_KEYS = frozenset({"tool_version"})
 
 class ApprovalError(IdentityError):
     """A stable code only: NOT_FOUND, FORBIDDEN, MFA_REQUIRED, SESSION_INVALID, SELF_APPROVAL, NOT_PENDING, EXPIRED,
-    HASH_MISMATCH, NOT_APPROVED, ALREADY_CONSUMED, ACTION_INVALID, EXPIRY_INVALID."""
+    HASH_MISMATCH, NOT_APPROVED, ALREADY_CONSUMED, NOT_CONSUMED, ACTION_INVALID, EXPIRY_INVALID."""
 
 
 @dataclass(frozen=True)
@@ -320,11 +320,13 @@ class ApprovalService:
         return result
 
     # ---- execution side (called by the worker, which has a tenant id from its job, not a session) -----------
-    def _use(self, tenant_id: uuid.UUID, approval_id, action: dict, consume: bool) -> Approval:
+    def _use(self, tenant_id: uuid.UUID, approval_id, action: dict | None, op: str, then=None) -> Approval:
+        """op is CHECK (unused approval), CONSUME (use it once; `then(conn, approval)` runs in the same transaction)
+        or DISPATCH (an approval already consumed for an execution; the stored action is presented)."""
         tid, aid = _as_uuid(tenant_id), _as_uuid(approval_id)
         if tid is None:
             raise ApprovalError("NOT_FOUND")
-        op = "CONSUME" if consume else "CHECK"
+        consume = op == "CONSUME"
         error, result = None, None
         with self._tenant_tx(tid) as c:
             row = c.execute(SELECT_LOCKED if consume else SELECT_PLAIN, (aid,)).fetchone() if aid else None
@@ -334,12 +336,14 @@ class ApprovalService:
             else:
                 a, expired = _row(row)
                 try:
-                    presented = action_hash(a.tenant_id, a.id, a.expires_at, action)
+                    presented = action_hash(a.tenant_id, a.id, a.expires_at, a.action if op == "DISPATCH" else action)
                 except ApprovalError:
                     presented = ""
                 if a.status != "APPROVED":
                     error = "NOT_APPROVED"
-                elif a.consumed_at is not None:
+                elif op == "DISPATCH" and a.consumed_at is None:
+                    error = "NOT_CONSUMED"
+                elif op != "DISPATCH" and a.consumed_at is not None:
                     error = "ALREADY_CONSUMED"  # APR-05
                 elif expired:
                     error = "EXPIRED"
@@ -352,6 +356,8 @@ class ApprovalService:
                     else:
                         result = _row(done)[0]
                         self._audit(c, tid, "APPROVAL_CONSUMED", target_id=a.id)
+                        if then is not None:
+                            then(c, result)  # an exception here rolls the consume back as well
                 else:
                     result = a
                 if error:
@@ -362,8 +368,16 @@ class ApprovalService:
 
     def assert_executable(self, tenant_id: uuid.UUID, approval_id, action: dict) -> Approval:
         """Check without using: APPROVED, unused, unexpired, and this exact action. Refusals are audited."""
-        return self._use(tenant_id, approval_id, action, consume=False)
+        return self._use(tenant_id, approval_id, action, "CHECK")
 
-    def consume(self, tenant_id: uuid.UUID, approval_id, action: dict) -> Approval:
-        """Mark the approval used for this exact action. Succeeds once; every later call is ALREADY_CONSUMED."""
-        return self._use(tenant_id, approval_id, action, consume=True)
+    def consume(self, tenant_id: uuid.UUID, approval_id, action: dict, then=None) -> Approval:
+        """Mark the approval used for this exact action. Succeeds once; every later call is ALREADY_CONSUMED.
+
+        `then(conn, approval)` runs inside the same transaction after the use is recorded (the execution outbox,
+        decision D-27): if it raises, the use is rolled back with it."""
+        return self._use(tenant_id, approval_id, action, "CONSUME", then)
+
+    def assert_dispatchable(self, tenant_id: uuid.UUID, approval_id) -> Approval:
+        """For the execution worker, after the consume: APPROVED, consumed, unexpired, and the stored action still
+        hashes to the stored hash (a rewrite in the database is refused). Refusals are audited (op DISPATCH)."""
+        return self._use(tenant_id, approval_id, None, "DISPATCH")

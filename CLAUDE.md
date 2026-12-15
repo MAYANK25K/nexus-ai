@@ -4,6 +4,7 @@ Multi-tenant IT-operations platform with AI agents and human approvals. Owner: M
 
 ## How to work (the owner's rules)
 - One branch per step (`feat/...`, `fix/...`, `docs/...`), commit, push, open a PR with `gh pr create` (English title and description), merge with a MERGE COMMIT (never squash), then `git checkout main; git pull; git log --oneline --graph -5`.
+- PR titles and descriptions are in simple, plain English that anyone can follow: a plain one-line title, then "Why" (the problem), "What changed", "How we checked it" (tests and sabotage checks in plain words) and "Not done yet" (honest limits). Explain any technical term in a few words the first time.
 - NEVER add `Co-Authored-By` or `Claude-Session` lines to commits, and no "Generated with" line in PR descriptions. The commits are the owner's alone.
 - Explain briefly in Hinglish (Hindi in English letters) what you are doing and why, one or two lines per step. Commit messages, PR titles and descriptions, code comments and docs stay in English.
 - Keep replies short. The owner is easily overwhelmed by volume. Say what changed, what to run, what to expect.
@@ -48,7 +49,7 @@ Worktrees live outside the repo (`../nexus-ai-<slug>`, branch `feat/<slug>`), ea
   - 2.6 delayed MFA reset, sole-admin platform reset, fresh reauthentication (MFA-05, 08, AUTHZ-02): merged (PR #18). Phase 2 tagged `v0.2.0`.
   - Next: Phase 2b vertical slice, then knowledge, agents, approvals, frontend portals, quality, release.
 - Parallel work: agents build in separate git worktrees, each with its own database (`POSTGRES_DB=nexus_wt_*`) and a reserved migration number; only the coordinator merges, one PR at a time.
-- Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before 2b); meteorjson maintenance ends 31 May 2027 (D-22).
+- Known weaknesses to fix later: backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before 2b); meteorjson maintenance ends 31 May 2027 (D-22).
 
 ## Next task
 Phase 2b vertical slice (SLICE-01 to 03, APR-01, 02, 04 to 08, 10, 11, MFA-06, TOOL-01, 03, AUD-12, RLS-WORKER). Wave 1 in progress: tool gateway, approvals core, audit anchor, safe upload intake. Wave 2: execution outbox and worker (APR-04, 10, RLS-WORKER), then the end-to-end slice.
