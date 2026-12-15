@@ -52,7 +52,6 @@ A control is "implemented" only if this page links to the pull request whose CI 
 - A user who never enrolled TOTP can enroll it with only a password session; for a newly promoted user a stolen password is then enough. Decide a stronger enrollment rule before Phase 2b.
 - meteorjson 3.13.0 (via LangChain) has two open advisories of its own and maintenance ends 31 May 2027 (D-22).
 - The permission catalog is Python code, not the `permissions` table described in SECURITY_ARCHITECTURE.md.
-- The LangSmith test for the `serialized` field has no canary inside the serialized object, so it would not fail if that field leaked. To be strengthened in Phase 2.
 - Backup encryption uses RSA-OAEP + AES-GCM (pycryptodome) instead of the `age` tool proposed in the docs.
 
 ## Open items
