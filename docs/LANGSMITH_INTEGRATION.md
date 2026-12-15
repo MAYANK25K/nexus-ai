@@ -27,7 +27,7 @@ Layers, applied in order:
 6. **Fail closed.** If projection raises, the payload is dropped.
 7. **Proof.** Tests capture the outbound bytes at a fake endpoint and search for canaries.
 
-Two published SDK flaws show why layer 7 inspects bytes rather than trusting settings. CVE-2026-41182: streamed token events bypassed `hide_outputs` (Python fixed in 0.7.31). CVE-2026-45134: pulling a public prompt deserialized an untrusted manifest (fixed in 0.8.0). The version floor is langsmith 0.8.18; the candidate pin is 0.16.8. LS-04 covers streaming.
+Two published SDK flaws show why layer 7 inspects bytes rather than trusting settings. CVE-2026-41182: streamed token events bypassed `hide_outputs` (Python fixed in 0.7.31). CVE-2026-45134: pulling a public prompt deserialized an untrusted manifest (fixed in 0.8.0). The version floor is langsmith 0.8.18; the pin is 0.16.12 (moved from 0.16.8 for decision D-22, spike tests re-run and passing). LS-04 covers streaming.
 
 Documented limits that shape this: the SDK anonymizer takes precedence over hide_inputs and hide_outputs, is skipped for a side when LANGSMITH_HIDE_INPUTS or _OUTPUTS is true, and walks 10 levels by default. The masking page does not say how errors or attachments are handled. So we do not rely on the anonymizer alone: the Phase 1 spike must show which hook covers every outbound field, attachments are never sent, and exceptions are replaced by error codes before they reach a traced function.
 

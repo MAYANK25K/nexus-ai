@@ -265,7 +265,7 @@ def test_trace_names_must_be_plain():
 def test_the_pinned_sdk_is_above_the_security_floor():
     # Floor from docs/LANGSMITH_INTEGRATION.md (CVE-2026-41182 and CVE-2026-45134 fixes).
     assert tuple(int(x) for x in langsmith.__version__.split(".")[:3]) >= (0, 8, 18)
-    assert langsmith.__version__ == "0.16.8"
+    assert langsmith.__version__ == "0.16.12"  # moved from 0.16.8 for D-22 (orjson -> meteorjson); this file re-proves the spike
 
 
 def test_only_the_observability_module_touches_the_langsmith_sdk():
