@@ -117,6 +117,10 @@ class MfaService(SessionService):
                 found = step
         return found
 
+    def mfa_enrolled(self, user_id: uuid.UUID) -> bool:
+        with self._conn() as c:
+            return c.execute("SELECT 1 FROM mfa_factors WHERE user_id = %s AND status = 'ACTIVE'", (user_id,)).fetchone() is not None
+
     # ---- enrollment ----------------------------------------------------------------------------------------
     def begin_enrollment(self, raw: str) -> tuple[str, str]:
         """Returns (base32 secret, otpauth URI) to show ONCE as a QR code. Refused while an ACTIVE factor exists."""

@@ -1,0 +1,432 @@
+"""Phase 2, step 4: the HTTP API. AUTH-02, AUTH-04, AUTHZ-01, AUTHZ-03, RLS-API, WEB-01, WEB-03, SESS-01 over HTTP.
+
+Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+"""
+import base64
+import os
+import secrets
+import time
+import uuid
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from db.conn import connect_admin, load_env
+from db.setup import run as run_setup
+from nexus_api.identity import permissions
+from nexus_api.identity.mfa import MfaService, totp
+from nexus_api.web.app import AUTHENTICATED, PUBLIC, create_app
+from nexus_api.web.security import SECURITY_HEADERS, SESSION_COOKIE, WebSettings
+
+ORIGIN = "https://app.nexus.test"
+PASSWORD = "correct horse battery staple"
+NEW_PASSWORD = "another long passphrase 42"
+
+# Reviewed list of every route and its policy (AUTHZ-01). A new route fails CI until it is added here on purpose.
+GOLDEN_ROUTES = {
+    ("GET", "/health"): PUBLIC,
+    ("POST", "/auth/login"): PUBLIC,
+    ("POST", "/auth/password/reset/request"): PUBLIC,
+    ("POST", "/auth/password/reset/confirm"): PUBLIC,
+    ("GET", "/me"): AUTHENTICATED,
+    ("POST", "/auth/logout"): AUTHENTICATED,
+    ("POST", "/auth/mfa/verify"): AUTHENTICATED,
+    ("POST", "/auth/mfa/enroll/begin"): AUTHENTICATED,
+    ("POST", "/auth/mfa/enroll/confirm"): AUTHENTICATED,
+    ("POST", "/auth/mfa/recovery"): AUTHENTICATED,
+    ("POST", "/auth/password/change"): AUTHENTICATED,
+    ("PUT", "/admin/users/{user_id}/role"): "role.manage",
+    ("GET", "/documents/{doc_id}"): "knowledge.read",
+}
+# A request for each route that is valid apart from access, so an allowed caller gets past the policy.
+SAMPLE = {
+    "/health": None, "/auth/login": {"email": "x@example.test", "password": "x"},
+    "/auth/password/reset/request": {"email": "x@example.test"},
+    "/auth/password/reset/confirm": {"token": "t" * 43, "new_password": NEW_PASSWORD},
+    "/me": None, "/auth/logout": None, "/auth/mfa/verify": {"code": "000000"}, "/auth/mfa/enroll/begin": None,
+    "/auth/mfa/enroll/confirm": {"code": "000000"}, "/auth/mfa/recovery": {"code": "AAAAA-BBBBB-CCCCC-DDDDD"},
+    "/auth/password/change": {"old_password": "wrong password here", "new_password": NEW_PASSWORD},
+    "/admin/users/{user_id}/role": {"role": "EMPLOYEE"}, "/documents/{doc_id}": None,
+}
+
+
+class Clock:
+    def __init__(self):
+        self.t = float(int(time.time()) // 30 * 30 + 5)
+
+    def __call__(self):
+        return self.t
+
+    def step(self):
+        return int(self.t) // 30
+
+
+@pytest.fixture(scope="module")
+def env():
+    load_env()
+    try:
+        run_setup()
+        with connect_admin():
+            pass
+    except Exception as exc:
+        if os.environ.get("REQUIRE_DB") == "1":
+            raise
+        pytest.skip(f"database not available: {exc}")
+
+
+class World:
+    def __init__(self, env_name="ci"):
+        self.clock = Clock()
+        self.svc = MfaService(mfa_key=secrets.token_bytes(32), clock=self.clock)
+        self.mail = []
+        self.app = create_app(WebSettings(origin=ORIGIN, csrf_key=secrets.token_bytes(32), environment=env_name),
+                              svc=self.svc, mailer=lambda email, token: self.mail.append((email, token)))
+        self.tenant = self.svc.create_tenant("Acme")
+
+    def user(self, role, tenant=None):
+        email = f"u-{uuid.uuid4().hex[:10]}@example.test"
+        uid = self.svc.create_user(email, PASSWORD)
+        self.svc.add_member(tenant or self.tenant, uid, role)
+        return email, uid
+
+    def browser(self, ip=None):
+        return Browser(self, ip or f"10.{secrets.randbelow(250)}.{secrets.randbelow(250)}.{secrets.randbelow(250)}")
+
+
+class Browser:
+    def __init__(self, world, ip):
+        self.w, self.csrf = world, None
+        self.c = TestClient(world.app, base_url="https://testserver", client=(ip, 40000), headers={"Origin": ORIGIN})
+
+    def _keep(self, r):
+        if r.headers.get("content-type", "").startswith("application/json") and isinstance(r.json(), dict) and "csrf_token" in r.json():
+            self.csrf = r.json()["csrf_token"]
+        return r
+
+    def send(self, method, path, json=None, csrf=True, headers=None):
+        h = dict(headers or {})
+        if csrf and self.csrf:
+            h.setdefault("X-CSRF-Token", self.csrf)
+        return self._keep(self.c.request(method, path, json=json, headers=h))
+
+    def login(self, email, password=PASSWORD, **extra):
+        return self.send("POST", "/auth/login", {"email": email, "password": password, **extra})
+
+    @property
+    def session(self):
+        return self.c.cookies.get(SESSION_COOKIE)
+
+    def enroll(self):
+        b32 = self.send("POST", "/auth/mfa/enroll/begin").json()["secret"]
+        self.secret = base64.b32decode(b32)
+        r = self.send("POST", "/auth/mfa/enroll/confirm", {"code": totp(self.secret, self.w.clock.step())})
+        assert r.status_code == 200, r.text
+        self.w.clock.t += 30
+        self.recovery = r.json()["recovery_codes"]
+        return self.recovery
+
+
+@pytest.fixture
+def w(env):
+    return World()
+
+
+def signed_in(w, role, mfa=True, tenant=None):
+    email, uid = w.user(role, tenant)
+    b = w.browser()
+    b.email = email
+    assert b.login(email).status_code == 200
+    if mfa:
+        b.enroll()
+    return b, uid
+
+
+# ---- WEB-03 -------------------------------------------------------------------------------------------------
+def test_web03_security_headers_on_every_kind_of_response(w):
+    b = w.browser()
+    responses = [b.send("GET", "/health"), b.send("GET", "/me"), b.send("POST", "/auth/login", {"bad": 1}),
+                 b.send("POST", "/auth/logout", headers={"Origin": "https://evil.test"})]
+    assert [r.status_code for r in responses] == [200, 401, 422, 403]
+    for r in responses:
+        for name, value in SECURITY_HEADERS.items():
+            assert r.headers.get(name) == value, (r.request.url, name)
+    assert "server" not in {k.lower() for k in responses[0].headers}
+
+
+def test_session_cookie_is_host_prefixed_secure_httponly_lax(w):
+    email, _ = w.user("EMPLOYEE")
+    r = w.browser().login(email)
+    cookie = r.headers["set-cookie"]
+    assert cookie.startswith(f"{SESSION_COOKIE}=")
+    for part in ("Secure", "HttpOnly", "SameSite=lax", "Path=/"):
+        assert part.lower() in cookie.lower(), part
+    assert "domain=" not in cookie.lower()
+    assert r.cookies.get(SESSION_COOKIE) not in r.text, "the raw session never appears in a body"
+
+
+def test_api_docs_are_off_outside_local(env):
+    ci = World("ci").browser()
+    assert ci.send("GET", "/openapi.json").status_code == 404 and ci.send("GET", "/docs").status_code == 404
+    assert World("local").browser().send("GET", "/openapi.json").status_code == 200
+
+
+# ---- WEB-01 -------------------------------------------------------------------------------------------------
+def test_web01_csrf_token_and_origin_are_required_for_unsafe_requests(w):
+    b, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    other, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    attempts = [
+        b.send("POST", "/auth/logout", csrf=False),                                   # no token
+        b.send("POST", "/auth/logout", headers={"X-CSRF-Token": "0" * 64}),           # wrong token
+        b.send("POST", "/auth/logout", headers={"X-CSRF-Token": other.csrf}),         # another session's token
+        b.send("POST", "/auth/logout", headers={"Origin": "https://evil.test"}),      # right token, foreign Origin
+        b.send("POST", "/auth/logout", headers={"Origin": ORIGIN + ".evil.test"}),    # look-alike Origin
+    ]
+    for r in attempts:
+        assert (r.status_code, r.json()) == (403, {"code": "CSRF_FAILED"})
+    del b.c.headers["Origin"]
+    assert b.send("POST", "/auth/logout").json() == {"code": "CSRF_FAILED"}, "a missing Origin is refused"
+    b.c.headers["Origin"] = ORIGIN
+    assert b.send("GET", "/me").status_code == 200, "nothing above logged the user out"
+    assert b.send("POST", "/auth/logout").status_code == 204
+
+
+def test_web01_login_from_a_foreign_origin_is_refused(w):
+    email, _ = w.user("EMPLOYEE")
+    r = w.browser().send("POST", "/auth/login", {"email": email, "password": PASSWORD}, headers={"Origin": "https://evil.test"})
+    assert (r.status_code, r.json()) == (403, {"code": "CSRF_FAILED"}) and SESSION_COOKIE not in r.cookies
+
+
+# ---- AUTH-04 ------------------------------------------------------------------------------------------------
+def test_auth04_account_is_blocked_after_five_failures_even_with_the_right_password(w):
+    email, _ = w.user("EMPLOYEE")
+    for _ in range(5):
+        assert w.browser().login(email, "wrong password!!").status_code == 401  # a different IP each time
+    for b in (w.browser(), w.browser()):
+        r = b.login(email)
+        assert r.status_code == 429 and r.json() == {"code": "RATE_LIMITED"} and int(r.headers["Retry-After"]) > 0
+    with connect_admin() as a:
+        a.execute("UPDATE app.auth_attempts SET created_at = created_at - interval '16 minutes'")
+    assert w.browser().login(email).status_code == 200, "the window passes"
+
+
+def test_auth04_ip_is_blocked_after_five_failures_across_accounts(w):
+    email, _ = w.user("EMPLOYEE")
+    b = w.browser()
+    for i in range(5):
+        assert b.login(f"spray-{i}-{uuid.uuid4().hex[:6]}@example.test").status_code == 401
+    assert b.login(email).status_code == 429
+    assert w.browser().login(email).status_code == 200, "another address is not affected"
+
+
+def test_auth04_and_auth02_blocking_does_not_reveal_whether_an_account_exists(w):
+    real, _ = w.user("EMPLOYEE")
+    fake = f"nobody-{uuid.uuid4().hex}@example.test"
+    answers = []
+    for email in (real, fake):
+        for _ in range(5):
+            w.browser().login(email, "wrong password!!")
+        r = w.browser().login(email, "wrong password!!")
+        answers.append((r.status_code, r.json()))
+    assert answers[0] == answers[1] == (429, {"code": "RATE_LIMITED"})
+
+
+def test_auth04_success_clears_the_account_count(w):
+    email, _ = w.user("EMPLOYEE")
+    for _ in range(4):
+        w.browser().login(email, "wrong password!!")
+    assert w.browser().login(email).status_code == 200
+    for _ in range(4):
+        w.browser().login(email, "wrong password!!")
+    assert w.browser().login(email).status_code == 200
+
+
+def test_auth04_mfa_codes_are_rate_limited_per_user(w):
+    b, _ = signed_in(w, "MANAGER")
+    fresh = w.browser()
+    fresh.login(b.email)  # password only, MFA still to do
+    right = totp(b.secret, w.clock.step())
+    wrong = "000000" if right != "000000" else "111111"
+    for _ in range(5):
+        assert fresh.send("POST", "/auth/mfa/verify", {"code": wrong}).json() == {"code": "MFA_INVALID"}
+    assert fresh.send("POST", "/auth/mfa/verify", {"code": right}).status_code == 429
+
+
+# ---- sign-in flow over HTTP (SESS-01, MFA) ------------------------------------------------------------------
+def test_full_sign_in_flow_rotates_the_session_at_every_step(w):
+    email, _ = w.user("MANAGER")
+    b = w.browser()
+    r = b.login(email)
+    assert r.json()["mfa_enrolled"] is False and r.json()["role"] == "MANAGER"
+    first = b.session
+    codes = b.enroll()
+    assert len(codes) == 10 and b.session != first and w.svc.validate(first) is None
+    me = b.send("GET", "/me").json()
+    assert me["mfa_verified"] is True and me["csrf_token"] == b.csrf
+
+    b2 = w.browser()
+    assert b2.login(email).json()["mfa_enrolled"] is True
+    assert b2.send("GET", "/me").json()["mfa_verified"] is False
+    before = b2.session
+    assert b2.send("POST", "/auth/mfa/verify", {"code": totp(b.secret, w.clock.step())}).status_code == 200
+    assert b2.session != before and w.svc.validate(before) is None
+    old_csrf = b2.csrf
+    assert b2.send("POST", "/auth/logout").status_code == 204
+    assert b2.send("GET", "/me").status_code == 401 and old_csrf
+
+
+def test_login_again_revokes_the_previous_session_cookie(w):
+    email, _ = w.user("EMPLOYEE")
+    b = w.browser()
+    b.login(email)
+    first = b.session
+    b.login(email)
+    assert w.svc.validate(first) is None and w.svc.validate(b.session) is not None
+
+
+def test_user_with_two_tenants_must_choose(w):
+    email, uid = w.user("EMPLOYEE")
+    other = w.svc.create_tenant("Other")
+    w.svc.add_member(other, uid, "AUDITOR")
+    r = w.browser().login(email)
+    assert r.status_code == 400 and r.json()["code"] == "TENANT_REQUIRED" and SESSION_COOKIE not in r.cookies
+    assert w.browser().login(email, tenant_id=str(other)).json()["role"] == "AUDITOR"
+    assert w.browser().login(email, tenant_id=str(uuid.uuid4())).status_code == 404
+
+
+def test_recovery_code_over_http_suspends_flagged_permissions(w):
+    admin, _ = signed_in(w, "ORG_ADMIN")
+    _, target = w.user("EMPLOYEE")
+    lost = w.browser()  # the admin signs in on a new device and has lost the authenticator
+    lost.login(admin.email)
+    r = lost.send("POST", "/auth/mfa/recovery", {"code": admin.recovery[0]})
+    assert r.status_code == 200 and r.json()["mfa_verified"] is False
+    assert admin.send("GET", "/me").status_code == 401, "every other session is revoked"
+    r = lost.send("PUT", f"/admin/users/{target}/role", {"role": "MANAGER"})
+    assert (r.status_code, r.json()) == (403, {"code": "MFA_REQUIRED"})
+    assert lost.send("POST", "/auth/mfa/recovery", {"code": admin.recovery[0]}).json() == {"code": "MFA_INVALID"}
+
+
+# ---- AUTH-02 and password reset over HTTP -------------------------------------------------------------------
+def test_auth02_reset_request_answers_the_same_and_mails_only_real_accounts(w):
+    email, _ = w.user("EMPLOYEE")
+    b = w.browser()
+    real = b.send("POST", "/auth/password/reset/request", {"email": email})
+    fake = b.send("POST", "/auth/password/reset/request", {"email": f"nobody-{uuid.uuid4().hex}@example.test"})
+    assert (real.status_code, real.json()) == (fake.status_code, fake.json()) == (202, {"ok": True})
+    assert [m[0] for m in w.mail] == [email]
+    old, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    r = w.browser().send("POST", "/auth/password/reset/confirm", {"token": "x" * 43, "new_password": NEW_PASSWORD})
+    assert r.json() == {"code": "TOKEN_INVALID"}
+    r = w.browser().send("POST", "/auth/password/reset/confirm", {"token": w.mail[0][1], "new_password": NEW_PASSWORD})
+    assert r.status_code == 204
+    assert w.browser().login(email, NEW_PASSWORD).status_code == 200
+
+
+def test_reset_requests_are_rate_limited_per_ip(w):
+    b = w.browser()
+    for _ in range(5):
+        assert b.send("POST", "/auth/password/reset/request", {"email": "a@example.test"}).status_code == 202
+    assert b.send("POST", "/auth/password/reset/request", {"email": "a@example.test"}).status_code == 429
+
+
+# ---- AUTHZ-01 -----------------------------------------------------------------------------------------------
+def _route_policies(app):
+    found = {}
+    for route in app.routes:
+        if not isinstance(route, APIRoute):
+            continue
+        names = [getattr(d.call, "policy", None) for d in route.dependant.dependencies]
+        names = [n for n in names if n is not None]
+        for method in route.methods:
+            found[(method, route.path)] = names
+    return found
+
+
+def test_authz01_every_route_declares_exactly_one_policy_and_matches_the_golden_list(w):
+    found = _route_policies(w.app)
+    assert all(len(v) == 1 for v in found.values()), {k: v for k, v in found.items() if len(v) != 1}
+    assert {k: v[0] for k, v in found.items()} == GOLDEN_ROUTES
+    for p in GOLDEN_ROUTES.values():
+        assert p in (PUBLIC, AUTHENTICATED) or p in permissions.PERMISSIONS
+
+
+def _call(b, method, path):
+    concrete = path.replace("{user_id}", str(uuid.uuid4())).replace("{doc_id}", str(uuid.uuid4()))
+    return b.send(method, concrete, SAMPLE[path])
+
+
+def test_authz01_without_a_session_every_non_public_route_answers_401(w):
+    b = w.browser()
+    for (method, path), p in GOLDEN_ROUTES.items():
+        if p != PUBLIC:
+            r = _call(b, method, path)
+            assert (r.status_code, r.json()) == (401, {"code": "SESSION_INVALID"}), (method, path)
+
+
+def test_authz01_permission_matrix_every_permission_route_against_every_role(w):
+    for role in sorted(permissions.ROLE_PERMISSIONS):
+        without_mfa, _ = signed_in(w, role, mfa=False)
+        with_mfa, _ = signed_in(w, role, mfa=True)
+        for (method, path), p in GOLDEN_ROUTES.items():
+            if p in (PUBLIC, AUTHENTICATED):
+                continue
+            allowed = p in permissions.ROLE_PERMISSIONS[role]
+            r = _call(with_mfa, method, path)
+            if allowed:
+                assert r.status_code not in (401, 403), (role, path, r.text)
+            else:
+                assert (r.status_code, r.json()) == (403, {"code": "FORBIDDEN"}), (role, path)
+            r = _call(without_mfa, method, path)
+            if allowed and permissions.requires_mfa(p):
+                assert (r.status_code, r.json()) == (403, {"code": "MFA_REQUIRED"}), (role, path)
+            elif not allowed:
+                assert r.status_code == 403, (role, path)
+
+
+# ---- AUTHZ-03 and RLS-API -----------------------------------------------------------------------------------
+def test_authz03_rls_api_foreign_document_is_404_like_a_missing_one(w):
+    a_user, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    other = w.svc.create_tenant("Beta")
+    b_user, _ = signed_in(w, "EMPLOYEE", mfa=False, tenant=other)
+    with connect_admin() as a:
+        doc = a.execute("INSERT INTO app.documents (tenant_id, title) VALUES (%s, 'runbook') RETURNING id",
+                        (w.tenant,)).fetchone()[0]
+    assert a_user.send("GET", f"/documents/{doc}").json() == {"id": str(doc), "title": "runbook"}
+    foreign = b_user.send("GET", f"/documents/{doc}")
+    missing = b_user.send("GET", f"/documents/{uuid.uuid4()}")
+    assert (foreign.status_code, foreign.json()) == (missing.status_code, missing.json()) == (404, {"code": "NOT_FOUND"})
+    assert b_user.send("GET", "/documents/not-a-uuid").status_code == 422
+
+
+def test_authz03_admin_cannot_change_roles_in_another_tenant(w):
+    _, target = w.user("EMPLOYEE")
+    other = w.svc.create_tenant("Beta")
+    admin_b, _ = signed_in(w, "ORG_ADMIN", tenant=other)
+    r = admin_b.send("PUT", f"/admin/users/{target}/role", {"role": "ORG_ADMIN"})
+    assert (r.status_code, r.json()) == (404, {"code": "NOT_A_MEMBER"})
+    with connect_admin() as a:
+        assert a.execute("SELECT role FROM app.memberships WHERE user_id = %s", (target,)).fetchone()[0] == "EMPLOYEE"
+    admin_a, me = signed_in(w, "ORG_ADMIN")
+    assert admin_a.send("PUT", f"/admin/users/{target}/role", {"role": "MANAGER"}).status_code == 204
+    assert admin_a.send("PUT", f"/admin/users/{me}/role", {"role": "AUDITOR"}).json() == {"code": "FORBIDDEN"}
+
+
+# ---- settings -----------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("origin", ["", "http://example.com", "https://a.test/", "http://localhost.evil.test",
+                                    "https://a.test/path", "javascript:alert(1)"])
+def test_bad_web_origin_settings_fail_closed(monkeypatch, origin):
+    monkeypatch.setenv("NEXUS_WEB_ORIGIN", origin)
+    monkeypatch.setenv("NEXUS_CSRF_KEY", "11" * 32)
+    with pytest.raises(RuntimeError):
+        WebSettings.from_env()
+
+
+def test_missing_csrf_key_fails_closed(monkeypatch):
+    monkeypatch.setenv("NEXUS_WEB_ORIGIN", "https://a.test")
+    for bad in ("", "abc", "00" * 16):
+        monkeypatch.setenv("NEXUS_CSRF_KEY", bad)
+        with pytest.raises(RuntimeError):
+            WebSettings.from_env()
+    monkeypatch.setenv("NEXUS_CSRF_KEY", "11" * 32)
+    assert WebSettings.from_env().origin == "https://a.test"
