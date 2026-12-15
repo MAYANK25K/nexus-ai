@@ -30,9 +30,11 @@ Multi-tenant IT-operations platform with AI agents and human approvals. Owner: M
   - 2.2 sessions, one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 service level): merged (PR #11).
   - 2.3 TOTP MFA and recovery codes (MFA-01 to 04, 09, AUTH-03): merged (PR #12). Dependency fix D-22 (orjson -> meteorjson): merged (PR #13).
   - 2.4 FastAPI app and endpoints (`apps/api/nexus_api/web/`), rate limit (AUTH-04), route matrix (AUTHZ-01, 03), CSRF and headers (WEB-01, 03): merged (PR #15). Run it with `python -m nexus_api.web`.
-  - 2.5 audit chain (AUD-01 to 06, 09, 10).
-  - After Phase 2: Phase 2b vertical slice, then knowledge, agents, approvals, frontend portals, quality, release.
+  - 2.5 audit chain (AUD-01 to 06, 09, 10): merged (PR #17).
+  - 2.6 delayed MFA reset, sole-admin platform reset, fresh reauthentication (MFA-05, 08, AUTHZ-02): merged (PR #18). Phase 2 tagged `v0.2.0`.
+  - Next: Phase 2b vertical slice, then knowledge, agents, approvals, frontend portals, quality, release.
+- Parallel work: agents build in separate git worktrees, each with its own database (`POSTGRES_DB=nexus_wt_*`) and a reserved migration number; only the coordinator merges, one PR at a time.
 - Known weaknesses to fix later: the LangSmith `serialized` test has no canary inside the serialized object; backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before 2b); meteorjson maintenance ends 31 May 2027 (D-22).
 
 ## Next task
-Do Phase 2 step 2.5 (audit chain, AUD-01 to 06, 09, 10; design in `docs/SECURITY_ARCHITECTURE.md`, Audit integrity). Read the matching rows in `docs/SECURITY_TEST_PLAN.md` first, plan in a few lines, then build, test, sabotage-check, and open the PR.
+Phase 2b vertical slice (SLICE-01 to 03, APR-01, 02, 04 to 08, 10, 11, MFA-06, TOOL-01, 03, AUD-12, RLS-WORKER). Wave 1 in progress: tool gateway, approvals core, audit anchor, safe upload intake. Wave 2: execution outbox and worker (APR-04, 10, RLS-WORKER), then the end-to-end slice.
