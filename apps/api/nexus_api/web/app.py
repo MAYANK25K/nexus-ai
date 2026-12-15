@@ -24,9 +24,9 @@ PUBLIC, AUTHENTICATED = "public", "authenticated"
 
 STATUS = {
     "SESSION_INVALID": 401, "INVALID_CREDENTIALS": 401,
-    "FORBIDDEN": 403, "MFA_REQUIRED": 403,
+    "FORBIDDEN": 403, "MFA_REQUIRED": 403, "REAUTH_REQUIRED": 403,
     "NOT_A_MEMBER": 404, "NOT_FOUND": 404,
-    "MFA_ALREADY_ENROLLED": 409,
+    "MFA_ALREADY_ENROLLED": 409, "RESET_PENDING": 409, "RESET_CLOSED": 409,
 }
 
 
@@ -80,6 +80,10 @@ class ResetRequestIn(Body):
 class ResetConfirmIn(Body):
     token: str = Field(max_length=200)
     new_password: str = Field(max_length=1024)
+
+
+class PasswordIn(Body):
+    password: str = Field(max_length=1024)
 
 
 class RoleIn(Body):
@@ -228,7 +232,22 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         raw = limited_secret(request, info, lambda s: app.state.svc.change_password(s, body.old_password, body.new_password))
         return with_session(raw, {"ok": True})
 
+    @app.post("/auth/reauth", status_code=204)
+    def reauth(body: PasswordIn, request: Request, info=Depends(policy(AUTHENTICATED))):
+        limited_secret(request, info, lambda s: app.state.svc.reauthenticate(s, body.password))
+        return Response(status_code=204)
+
+    @app.post("/auth/mfa-reset/{reset_id}/cancel", status_code=204)
+    def mfa_reset_cancel(reset_id: uuid.UUID, request: Request, _=Depends(policy(AUTHENTICATED))):
+        app.state.svc.cancel_mfa_reset(request.cookies[SESSION_COOKIE], reset_id)
+        return Response(status_code=204)
+
     # ---- permissions ---------------------------------------------------------------------------------------
+    @app.post("/admin/users/{user_id}/mfa-reset", status_code=202)
+    def mfa_reset_request(user_id: uuid.UUID, request: Request, _=Depends(policy("user.manage"))):
+        reset_id = app.state.svc.request_mfa_reset(request.cookies[SESSION_COOKIE], user_id)
+        return {"reset_id": str(reset_id)}
+
     @app.put("/admin/users/{user_id}/role", status_code=204)
     def set_role(user_id: uuid.UUID, body: RoleIn, request: Request, _=Depends(policy("role.manage"))):
         app.state.svc.set_role(request.cookies[SESSION_COOKIE], user_id, body.role)

@@ -44,6 +44,7 @@ def enroll(svc, tok):
     """Enroll TOTP for the session's user; returns the new MFA-verified session (role changes need MFA since step 2.3)."""
     b32, _ = svc.begin_enrollment(tok)
     new, _ = svc.confirm_enrollment(tok, totp(base64.b32decode(b32), int(time.time()) // 30))
+    svc.reauthenticate(new, PASSWORD)  # role changes need password and MFA in the last 5 minutes (AUTHZ-02)
     return new
 
 

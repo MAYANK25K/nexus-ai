@@ -16,6 +16,7 @@ from db.conn import connect_admin, load_env
 from db.setup import run as run_setup
 from nexus_api.identity import permissions
 from nexus_api.identity.mfa import MfaService, totp
+from nexus_api.identity.sessions import digest
 from nexus_api.web.app import AUTHENTICATED, PUBLIC, create_app
 from nexus_api.web.security import SECURITY_HEADERS, SESSION_COOKIE, WebSettings
 
@@ -36,6 +37,9 @@ GOLDEN_ROUTES = {
     ("POST", "/auth/mfa/enroll/confirm"): AUTHENTICATED,
     ("POST", "/auth/mfa/recovery"): AUTHENTICATED,
     ("POST", "/auth/password/change"): AUTHENTICATED,
+    ("POST", "/auth/reauth"): AUTHENTICATED,
+    ("POST", "/auth/mfa-reset/{reset_id}/cancel"): AUTHENTICATED,
+    ("POST", "/admin/users/{user_id}/mfa-reset"): "user.manage",
     ("PUT", "/admin/users/{user_id}/role"): "role.manage",
     ("GET", "/documents/{doc_id}"): "knowledge.read",
 }
@@ -48,6 +52,8 @@ SAMPLE = {
     "/auth/mfa/enroll/confirm": {"code": "000000"}, "/auth/mfa/recovery": {"code": "AAAAA-BBBBB-CCCCC-DDDDD"},
     "/auth/password/change": {"old_password": "wrong password here", "new_password": NEW_PASSWORD},
     "/admin/users/{user_id}/role": {"role": "EMPLOYEE"}, "/documents/{doc_id}": None,
+    "/auth/reauth": {"password": "wrong password here"}, "/auth/mfa-reset/{reset_id}/cancel": None,
+    "/admin/users/{user_id}/mfa-reset": None,
 }
 
 
@@ -122,6 +128,7 @@ class Browser:
         self.secret = base64.b32decode(b32)
         r = self.send("POST", "/auth/mfa/enroll/confirm", {"code": totp(self.secret, self.w.clock.step())})
         assert r.status_code == 200, r.text
+        assert self.send("POST", "/auth/reauth", {"password": PASSWORD}).status_code == 204
         self.w.clock.t += 30
         self.recovery = r.json()["recovery_codes"]
         return self.recovery
@@ -352,7 +359,8 @@ def test_authz01_every_route_declares_exactly_one_policy_and_matches_the_golden_
 
 
 def _call(b, method, path):
-    concrete = path.replace("{user_id}", str(uuid.uuid4())).replace("{doc_id}", str(uuid.uuid4()))
+    concrete = path.replace("{user_id}", str(uuid.uuid4())).replace("{doc_id}", str(uuid.uuid4())) \
+        .replace("{reset_id}", str(uuid.uuid4()))
     return b.send(method, concrete, SAMPLE[path])
 
 
@@ -410,6 +418,25 @@ def test_authz03_admin_cannot_change_roles_in_another_tenant(w):
     admin_a, me = signed_in(w, "ORG_ADMIN")
     assert admin_a.send("PUT", f"/admin/users/{target}/role", {"role": "MANAGER"}).status_code == 204
     assert admin_a.send("PUT", f"/admin/users/{me}/role", {"role": "AUDITOR"}).json() == {"code": "FORBIDDEN"}
+
+
+
+def test_mfa05_authz02_reset_over_http_needs_fresh_reauth_and_the_user_can_cancel(w):
+    admin, _ = signed_in(w, "ORG_ADMIN")
+    user, uid = signed_in(w, "MANAGER")
+    with connect_admin() as a:
+        a.execute("UPDATE app.sessions SET reauth_at = now() - interval '6 minutes' WHERE token_hash = %s",
+                  (digest(admin.session),))
+    r = admin.send("POST", f"/admin/users/{uid}/mfa-reset")
+    assert (r.status_code, r.json()) == (403, {"code": "REAUTH_REQUIRED"})
+    assert admin.send("POST", "/auth/reauth", {"password": "not the password at all"}).status_code == 401
+    assert admin.send("POST", "/auth/reauth", {"password": PASSWORD}).status_code == 204
+    r = admin.send("POST", f"/admin/users/{uid}/mfa-reset")
+    assert r.status_code == 202, r.text
+    rid = r.json()["reset_id"]
+    assert admin.send("POST", f"/admin/users/{uid}/mfa-reset").json() == {"code": "RESET_PENDING"}
+    assert user.send("POST", f"/auth/mfa-reset/{rid}/cancel").status_code == 204
+    assert user.send("POST", f"/auth/mfa-reset/{rid}/cancel").json() == {"code": "RESET_CLOSED"}
 
 
 # ---- settings -----------------------------------------------------------------------------------------------

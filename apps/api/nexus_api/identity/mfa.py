@@ -11,6 +11,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import struct
 import time
@@ -28,6 +29,8 @@ DIGITS = 6
 WINDOW = 1  # accept one step of clock drift either side
 RECOVERY_CODES = 10
 ISSUER = "NEXUS AI"
+RESET_DELAY_HOURS = 24  # D-03: proposed 24 h; the user can cancel during this time
+CONFIRMATION = re.compile(r"^[A-Z0-9_]{4,40}$")  # a ticket or record reference, never free text
 
 
 # ---- pure helpers ---------------------------------------------------------------------------------------------
@@ -191,3 +194,86 @@ class MfaService(SessionService):
                         target_id=info.user_id, payload={"factor": "REVOKED"})
         self.revoke_all_for_user(info.user_id, "RECOVERY_CODE_USED")
         return self.create_session(info.user_id, info.tenant_id)
+
+    # ---- MFA reset (MFA-05, MFA-08) ------------------------------------------------------------------------
+    def _close_factor(self, c, user_id: uuid.UUID) -> None:
+        c.execute("UPDATE mfa_factors SET status = 'REVOKED' WHERE user_id = %s", (user_id,))
+        c.execute("UPDATE recovery_codes SET used_at = now() WHERE user_id = %s AND used_at IS NULL", (user_id,))
+
+    def request_mfa_reset(self, actor_session: str, target_user_id: uuid.UUID) -> uuid.UUID:
+        """Another Org Admin, with password and MFA in the last 5 minutes, starts a reset that takes effect after
+        RESET_DELAY_HOURS. Never for oneself. The user and all Org Admins are notified; the user can cancel."""
+        actor = self.authorize(actor_session, "user.manage", fresh=True)
+        if actor.user_id == target_user_id:
+            raise IdentityError("FORBIDDEN")
+        with self._conn() as c, c.transaction():
+            if not c.execute("SELECT 1 FROM memberships WHERE tenant_id = %s AND user_id = %s",
+                             (actor.tenant_id, target_user_id)).fetchone():
+                raise IdentityError("NOT_A_MEMBER")
+            row = c.execute(
+                "INSERT INTO mfa_resets (tenant_id, target_user_id, requested_by, effective_at) "
+                "VALUES (%s, %s, %s, now() + make_interval(hours => %s)) "
+                "ON CONFLICT (target_user_id) WHERE status = 'PENDING' DO NOTHING RETURNING id",
+                (actor.tenant_id, target_user_id, actor.user_id, RESET_DELAY_HOURS)).fetchone()
+            if row is None:
+                raise IdentityError("RESET_PENDING")
+            self._event(c, "MFA_RESET_REQUESTED", target_user_id, "USER_AND_ORG_ADMINS")
+            self._audit(c, actor.tenant_id, "MFA_RESET_REQUESTED", actor_id=actor.user_id, target_type="user",
+                        target_id=target_user_id, payload={"reset": row[0]})
+        return row[0]
+
+    def cancel_mfa_reset(self, session: str, reset_id: uuid.UUID) -> None:
+        """The user it is for, or an Org Admin with MFA, can cancel while it is pending."""
+        info = self._session(session)
+        with self._conn() as c, c.transaction():
+            row = c.execute("SELECT tenant_id, target_user_id, status FROM mfa_resets WHERE id = %s FOR UPDATE",
+                            (reset_id,)).fetchone()
+            if row is None or row[0] != info.tenant_id:
+                raise IdentityError("NOT_FOUND")
+            if info.user_id != row[1]:
+                self.authorize(session, "user.manage")  # another person: must be an Org Admin with MFA
+            if row[2] != "PENDING":
+                raise IdentityError("RESET_CLOSED")
+            c.execute("UPDATE mfa_resets SET status = 'CANCELLED', closed_by = %s, closed_at = now() WHERE id = %s",
+                      (info.user_id, reset_id))
+            self._event(c, "MFA_RESET_CANCELLED", row[1], "USER_AND_ORG_ADMINS")
+            self._audit(c, info.tenant_id, "MFA_RESET_CANCELLED", actor_id=info.user_id, target_type="user",
+                        target_id=row[1], payload={"reset": reset_id})
+
+    def complete_due_mfa_resets(self) -> int:
+        """Run by the scheduler. Only resets whose delay has passed take effect; the factor and recovery codes are
+        revoked and every session ends, so flagged permissions stay off until a new TOTP is enrolled."""
+        with self._conn() as c, c.transaction():
+            due = c.execute("UPDATE mfa_resets SET status = 'COMPLETED', closed_at = now() "
+                            "WHERE status = 'PENDING' AND effective_at <= now() RETURNING id, tenant_id, target_user_id").fetchall()
+            for reset_id, tenant_id, user_id in due:
+                self._close_factor(c, user_id)
+                self._event(c, "MFA_RESET_COMPLETED", user_id, "USER_AND_ORG_ADMINS")
+                self._audit(c, tenant_id, "MFA_RESET_COMPLETED", target_type="user", target_id=user_id,
+                            payload={"reset": reset_id})
+        for _, _, user_id in due:
+            self.revoke_all_for_user(user_id, "MFA_RESET")
+        return len(due)
+
+    def platform_mfa_reset(self, tenant_id: uuid.UUID, user_id: uuid.UUID, admin_confirmation: str,
+                           owner_confirmation: str) -> None:
+        """Command-line procedure for an organisation whose ONLY Org Admin lost MFA (MFA-08). Needs two recorded
+        confirmation references (the admin's and the platform owner's), is audited, and works for nobody else."""
+        for ref in (admin_confirmation, owner_confirmation):
+            if not isinstance(ref, str) or not CONFIRMATION.match(ref):
+                raise IdentityError("CONFIRMATION_REQUIRED")
+        if admin_confirmation == owner_confirmation:
+            raise IdentityError("CONFIRMATION_REQUIRED")  # two parties, two references
+        with self._conn() as c, c.transaction():
+            admins = [r[0] for r in c.execute(
+                "SELECT m.user_id FROM memberships m JOIN users u ON u.id = m.user_id AND u.status = 'active' "
+                "WHERE m.tenant_id = %s AND m.role = 'ORG_ADMIN'", (tenant_id,))]
+            if admins != [user_id]:
+                raise IdentityError("NOT_SOLE_ADMIN")  # with another admin, the normal delayed reset applies
+            c.execute("UPDATE mfa_resets SET status = 'CANCELLED', closed_at = now() "
+                      "WHERE target_user_id = %s AND status = 'PENDING'", (user_id,))
+            self._close_factor(c, user_id)
+            self._event(c, "MFA_RESET_COMPLETED", user_id, "USER_AND_ORG_ADMINS")
+            self._audit(c, tenant_id, "PLATFORM_MFA_RESET", target_type="user", target_id=user_id,
+                        payload={"admin_confirmation": admin_confirmation, "owner_confirmation": owner_confirmation})
+        self.revoke_all_for_user(user_id, "MFA_RESET")
