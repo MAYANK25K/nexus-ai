@@ -19,7 +19,7 @@ def test_aud10_payload_accepts_ids_and_codes_only():
     assert chain.clean_payload({"role": "MANAGER", "count": 3, "mfa": True, "user": uid, "x": None}) == \
         {"role": "MANAGER", "count": 3, "mfa": True, "user": str(uid), "x": None}
     for bad in ({"email": "someone@example.test"}, {"note": "free text here"}, {"password": "hunter2hunter2"},
-                {"token": "abcDEF123-_xyz"}, {"amount": 1.5}, {"list": [1, 2]}, {"nested": {"a": 1}},
+                {"ref": "abc-DEF"}, {"amount": 1.5}, {"list": [1, 2]}, {"nested": {"a": 1}},
                 {"Bad Key": 1}, {"role": "lowercase"}, {"code": "A" * 41}):
         with pytest.raises(chain.AuditRejected):
             chain.clean_payload(bad)
