@@ -33,9 +33,13 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Approvals core: hash bound to tenant, id, expiry and action; expiry; one decision wins; single use; no self-approval; role per environment; cross-tenant NOT_FOUND with audit; changed arguments need a new approval; fresh TOTP for high and critical | APR-01, 02, 03, 05, 06, 07, 08, 11, 12, MFA-06 | https://github.com/MAYANK25K/nexus-ai/pull/25 |
 | Tool gateway: strict argument and output models, agent allowlist plus user permission, every call and denial audited, action tools only propose; simulated MCP server (labelled) | TOOL-01, TOOL-03 | https://github.com/MAYANK25K/nexus-ai/pull/22 |
 | Safe upload intake (type by content, size, archive bomb and path tricks) and parsing in a subprocess with timeout; failures stay quarantined | FILE-01, FILE-02 | https://github.com/MAYANK25K/nexus-ai/pull/20 |
+| Execution: one execution per approval, queued in the same transaction as the approval is used; the worker rechecks the tenant and the approval, pauses high-risk work while anchors fail, never retries an unknown result, and a reconciler settles unknown results | APR-04, APR-09, APR-10, RLS-WORKER | https://github.com/MAYANK25K/nexus-ai/pull/28 |
+| Knowledge retrieval: departments, approved document versions only, hybrid search with citations, department isolation in row security, in the search query and in Python; downloads recheck permission and department; one seeded runbook | RAG-01, RAG-02, RAG-03 | https://github.com/MAYANK25K/nexus-ai/pull/29 |
 
 ## Not implemented yet (do not rely on these)
-- Execution worker and outbox (APR-04, 09, 10, RLS-WORKER) and knowledge retrieval (RAG-01 to 03): in progress (wave 2). The end-to-end slice (SLICE-01 to 03) follows.
+- End-to-end slice (SLICE-01 to 03) and the scheduler process: in progress (wave 3).
+- Unknown executions the reconciler cannot settle are only audited; no alert and no screen to resolve them (Phase 5). The service being restarted is still the simulation.
+- Search uses an offline word-hash embedder; no real embedding model is chosen. Searches are not audited yet; downloads and approvals are.
 - Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
 - Completing due MFA resets needs a scheduler; nothing runs it yet.
 - Anchors are local, unsigned and not yet compared with the database (AUD-07, D-13); the standalone verifier for auditors is Phase 7.
