@@ -148,6 +148,8 @@ DECIDE = ("UPDATE approval_requests SET status = %s, decided_by = %s, decided_at
           "WHERE id = %s AND status = 'PENDING' AND expires_at > now() AND requested_by <> %s "
           "RETURNING id, tenant_id, requested_by, action, action_hash, risk, environment, status, expires_at, "
           "decided_by, decided_at, consumed_at, expires_at <= now()")
+SWEEP_LIST = ("SELECT id, tenant_id FROM approval_requests WHERE status = 'PENDING' AND expires_at <= now() "
+              "ORDER BY expires_at LIMIT %s")
 EXPIRE = "UPDATE approval_requests SET status = 'EXPIRED' WHERE id = %s AND status = 'PENDING' AND expires_at <= now()"
 CANCEL = ("UPDATE approval_requests SET status = 'CANCELLED' WHERE id = %s AND status = 'PENDING' "
           "RETURNING id, tenant_id, requested_by, action, action_hash, risk, environment, status, expires_at, "
@@ -195,6 +197,22 @@ class ApprovalService:
             return self._sessions.authorize(raw, permission)
         except IdentityError as exc:
             raise ApprovalError(str(exc)) from None
+
+    def expire_pending(self, claim_password: str | None = None, batch: int = 100) -> int:
+        """Run by the scheduler (D-30). PENDING approvals past their expiry become EXPIRED and APPROVAL_EXPIRED is
+        audited in the tenant's chain, with no actor (the system did it). The listing role sees four columns only;
+        the change is made as nexus_app under the row's tenant, and the status guard sits in the SQL, so a request
+        that was decided or expired meanwhile is skipped. Returns how many were expired."""
+        with connect("nexus_job_claim", claim_password or os.environ["NEXUS_JOB_CLAIM_PASSWORD"]) as lister:
+            lister.autocommit = True
+            due = [(r[0], r[1]) for r in lister.execute(SWEEP_LIST, (int(batch),)).fetchall()]
+        expired = 0
+        for approval_id, tenant_id in due:
+            with self._tenant_tx(tenant_id) as c:
+                if c.execute(EXPIRE + " RETURNING id", (approval_id,)).fetchone():
+                    self._audit(c, tenant_id, "APPROVAL_EXPIRED", target_id=approval_id, payload={"by": "SWEEPER"})
+                    expired += 1
+        return expired
 
     # ---- request ---------------------------------------------------------------------------------------------
     def request(self, raw: str, action: dict, expires_in_minutes: int = DEFAULT_EXPIRY_MINUTES, then=None) -> Approval:

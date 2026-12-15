@@ -91,6 +91,7 @@ def run() -> None:
             conn.execute("ALTER EXTENSION vector SET SCHEMA app")
         apply_sql(conn, "015_knowledge.sql")
         apply_sql(conn, "016_workflow_runs.sql")
+        apply_sql(conn, "017_approval_expiry_sweep.sql")
 
 
 def apply_sql(conn, name: str) -> None:
