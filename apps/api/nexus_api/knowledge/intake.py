@@ -1,0 +1,169 @@
+"""Upload intake (FILE-01): decide whether bytes may enter quarantine at all.
+
+The type comes from the bytes (magic numbers and structure), never from the client's file name or content-type.
+Allowed: UTF-8 text (text/plain, text/markdown) and DOCX. PDF is recognised and refused as UNSUPPORTED_YET.
+Every refusal carries a stable code; nothing here returns free text from the file.
+"""
+import hashlib
+import io
+import os
+import re
+import unicodedata
+import uuid
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_ZIP_ENTRIES = 1000
+MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_COMPRESSION_RATIO = 100
+RATIO_FLOOR_BYTES = 1024 * 1024  # small outputs may compress well without being a threat
+MAX_NAME_LENGTH = 100
+
+CODES = ("EMPTY", "FILE_TOO_LARGE", "FILE_TYPE", "UNSUPPORTED_YET", "BAD_ENCODING", "NUL_BYTE", "ARCHIVE_BOMB",
+         "PATH_TRICK", "TOO_MANY_ENTRIES", "NESTED_ARCHIVE", "ENCRYPTED", "BAD_ARCHIVE")
+DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+MEDIA_CODES = {"text/plain": "TEXT_PLAIN", "text/markdown": "TEXT_MARKDOWN", DOCX_MEDIA: "DOCX"}
+ARCHIVE_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"\x1f\x8b", b"7z\xbc\xaf\x27\x1c", b"Rar!\x1a\x07", b"BZh",
+                  b"\xfd7zXZ\x00")
+BINARY_MAGICS = (b"MZ", b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\x89PNG", b"\xff\xd8\xff", b"GIF8",
+                 b"\xd0\xcf\x11\xe0", b"#!")  # executables, images, legacy Office, scripts
+ARCHIVE_SUFFIXES =(".zip", ".jar", ".docx", ".xlsx", ".pptx", ".gz", ".tgz", ".tar", ".7z", ".rar", ".bz2", ".xz")
+WINDOWS_DRIVE = re.compile(r"^[A-Za-z]:")
+UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+class IntakeRejected(Exception):
+    """The upload was refused. `code` is one of CODES."""
+
+    def __init__(self, code: str):
+        super().__init__(code)
+        self.code = code
+
+
+class UploadConfigError(RuntimeError):
+    """NEXUS_UPLOAD_DIR is not set or not usable: uploads fail closed."""
+
+
+@dataclass(frozen=True)
+class Accepted:
+    media_type: str
+    safe_name: str  # display only; never used as a path
+    size: int
+    sha256: str
+
+
+def sanitize_filename(name) -> str:
+    """A harmless display name: no directories, no control or odd characters, bounded length. Never a storage path."""
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    text = text.replace("\\", "/").rsplit("/", 1)[-1]
+    text = UNSAFE_NAME_CHARS.sub("_", text).lstrip(".")
+    return text[:MAX_NAME_LENGTH] or "upload"
+
+
+def upload_dir() -> Path:
+    """The quarantine directory from NEXUS_UPLOAD_DIR. Fails closed when it is unset or missing."""
+    raw = os.environ.get("NEXUS_UPLOAD_DIR", "").strip()
+    if not raw:
+        raise UploadConfigError("NEXUS_UPLOAD_DIR is not set")
+    path = Path(raw)
+    if not path.is_dir():
+        raise UploadConfigError("NEXUS_UPLOAD_DIR is not a directory")
+    return path
+
+
+def storage_path(directory: Path, file_id: uuid.UUID) -> Path:
+    """The only way a stored file gets its name: a random id plus a fixed suffix, never user input."""
+    if not isinstance(file_id, uuid.UUID):
+        raise TypeError("file_id must be a UUID")
+    return directory / f"{file_id}.quarantine"
+
+
+def write_quarantined(directory: Path, file_id: uuid.UUID, data: bytes) -> Path:
+    path = storage_path(directory, file_id)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+    return path
+
+
+def check_text(data: bytes) -> None:
+    if b"\x00" in data:
+        raise IntakeRejected("NUL_BYTE")
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise IntakeRejected("BAD_ENCODING") from None
+
+
+def check_zip_name(name: str) -> None:
+    if (not name or name.startswith(("/", "\\")) or "\\" in name or WINDOWS_DRIVE.match(name)
+            or any(ord(c) < 32 for c in name) or ".." in name.split("/")):
+        raise IntakeRejected("PATH_TRICK")
+
+
+def check_docx(data: bytes) -> None:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+        infos = archive.infolist()
+    except (zipfile.BadZipFile, ValueError, OSError):
+        raise IntakeRejected("BAD_ARCHIVE") from None
+    with archive:
+        if len(infos) > MAX_ZIP_ENTRIES:
+            raise IntakeRejected("TOO_MANY_ENTRIES")
+        seen, total = set(), 0
+        for info in infos:
+            check_zip_name(info.filename)
+            if info.filename in seen:
+                raise IntakeRejected("PATH_TRICK")  # duplicate names show different content to different readers
+            seen.add(info.filename)
+            if (info.external_attr >> 16) & 0o170000 == 0o120000:
+                raise IntakeRejected("PATH_TRICK")  # symlink entry
+            if info.flag_bits & 0x1:
+                raise IntakeRejected("ENCRYPTED")
+            total += info.file_size
+            if total > MAX_UNCOMPRESSED_BYTES:
+                raise IntakeRejected("ARCHIVE_BOMB")
+            if info.file_size >= RATIO_FLOOR_BYTES and info.file_size > MAX_COMPRESSION_RATIO * max(info.compress_size, 1):
+                raise IntakeRejected("ARCHIVE_BOMB")
+            if info.filename.lower().endswith(ARCHIVE_SUFFIXES):
+                raise IntakeRejected("NESTED_ARCHIVE")
+        if total >= RATIO_FLOOR_BYTES and total > MAX_COMPRESSION_RATIO * len(data):
+            raise IntakeRejected("ARCHIVE_BOMB")
+        if "[Content_Types].xml" not in seen or "word/document.xml" not in seen:
+            raise IntakeRejected("FILE_TYPE")
+        for info in infos:
+            if info.is_dir():
+                continue
+            try:
+                with archive.open(info) as entry:
+                    head = entry.read(8)
+            except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError, EOFError, ValueError):
+                raise IntakeRejected("BAD_ARCHIVE") from None
+            if head.startswith(ARCHIVE_MAGICS):
+                raise IntakeRejected("NESTED_ARCHIVE")
+
+
+def validate_upload(data: bytes, filename=None) -> Accepted:
+    """Return what the bytes are, or raise IntakeRejected. The file name only picks plain vs markdown for text that has
+    already passed the byte checks; it can never turn a binary into text."""
+    if not isinstance(data, (bytes, bytearray)):
+        raise IntakeRejected("FILE_TYPE")
+    data = bytes(data)
+    if not data:
+        raise IntakeRejected("EMPTY")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise IntakeRejected("FILE_TOO_LARGE")
+    safe_name = sanitize_filename(filename)
+    if data.startswith(b"%PDF-"):
+        raise IntakeRejected("UNSUPPORTED_YET")
+    if data.startswith(b"PK\x03\x04"):
+        check_docx(data)
+        media = DOCX_MEDIA
+    else:
+        if data.startswith(ARCHIVE_MAGICS + BINARY_MAGICS):
+            raise IntakeRejected("FILE_TYPE")
+        check_text(data)
+        media = "text/markdown" if safe_name.lower().endswith((".md", ".markdown")) else "text/plain"
+    return Accepted(media, safe_name, len(data), hashlib.sha256(data).hexdigest())
