@@ -14,6 +14,20 @@ Multi-tenant IT-operations platform with AI agents and human approvals. Owner: M
 - Docs in `docs/*.md` (top level, except PROJECT_STATUS.md and PHASE0_REVIEW_CHECKLIST.md) must have a `Status:` line on line 3 (TRACE-01).
 - A control counts as "implemented" in `docs/PROJECT_STATUS.md` only with a link to the PR whose CI passed.
 
+## Definition of done (every step, every agent)
+A step is NOT done until all of these hold, in this order:
+1. Real tests for every control, including the database tests run against a real database (`REQUIRE_DB=1`).
+2. At least one sabotage check per important control: break it on purpose, see the test fail, restore. Report CAUGHT/MISSED; a MISSED check means a missing test, so add it.
+3. `python -m pytest -q` (all pass; check the exit code, never only the last line through a pipe), `python -m bandit -q -r apps worker tools db ops -ll`, `python tools/check_traceability.py docs`.
+4. Commit, push, PR, and CI green (`gh pr checks <n> --watch`).
+5. PROJECT_STATUS.md updated with the PR link once merged; anything skipped goes under "Not implemented yet".
+
+## Scope
+Build only what `docs/MVP_SCOPE.md` marks as MVP; deferred items are listed, not built. Ask before building anything in neither column.
+
+## Parallel work
+Worktrees live outside the repo (`../nexus-ai-<slug>`, branch `feat/<slug>`), each with its own database or Postgres port and a reserved migration number. Agents open PRs but never merge; the coordinator merges one PR at a time in dependency order, after merging the new `main` into the branch and rerunning the full checks.
+
 ## Architecture in one screen
 - Postgres roles: `nexus_admin` (bootstrap superuser, setup only), `nexus_owner` (NOLOGIN, owns tables), `nexus_app` (runtime, forced RLS via `current_setting('app.tenant_id', true)`), `nexus_checkpoint`, `nexus_job_claim` (column-level grants), `nexus_auth` (identity tables only; no tenant data, no checkpoints).
 - `db/setup.py` creates roles and applies `db/migrations/00N_*.sql` as nexus_owner. It must stay idempotent and work on a FRESH database (CI starts empty).
