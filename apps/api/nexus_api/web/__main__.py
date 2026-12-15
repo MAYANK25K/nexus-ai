@@ -4,6 +4,9 @@ By default the periodic jobs (execution worker, reconciler, MFA resets, approval
 background thread of the same process. They must: the simulated MCP server lives in memory, so the worker has
 to restart the SAME object the API shows. Use --no-scheduler to run the API alone (then run
 `python -m nexus_api.scheduler` only once real integrations exist, Phase 4).
+
+The screens: open http://127.0.0.1:8000/ui/login with NEXUS_WEB_ORIGIN=http://127.0.0.1:8000 (the Origin check is
+exact, so use the same host in the browser). Browsers keep the Secure session cookie on this local address only.
 """
 import argparse
 import threading
