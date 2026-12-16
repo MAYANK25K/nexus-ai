@@ -59,6 +59,17 @@ MESSAGES = {
     "NOT_PENDING": "This request was already decided.",
     "RATE_LIMITED": "Too many attempts. Wait a few minutes and try again.",
     "REAUTH_REQUIRED": "Sign in again to do this.",
+    "TOOL_RATE_LIMITED": "Too many requests to the service right now. Wait a minute and try again.",
+    "TOOL_CIRCUIT_OPEN": "The service is not answering at the moment, so it is paused. Try again in a few minutes.",
+    "TOOL_TIMEOUT": "The service took too long to answer. Try again.",
+    "TOOL_FAILED": "The service reported an error. Nothing was changed. Try again.",
+    "TOOL_OUTPUT_INVALID": "The service gave an answer we could not use. Nothing was changed.",
+    "MODEL_UNAVAILABLE": "The AI model is not available. Nothing was proposed. Try again later.",
+    "MODEL_OUTPUT_INVALID": "The AI model gave an answer we could not use. Nothing was proposed. Try again.",
+    "ROUTE_NOT_ALLOWED": "The AI model chose a route that is not allowed. Nothing was proposed.",
+    "BUDGET_ITERATIONS": "This request used up its step limit and was stopped on purpose.",
+    "BUDGET_TOOL_CALLS": "This request used up its limit of service calls and was stopped on purpose.",
+    "BUDGET_TOKENS": "This request used up its size limit and was stopped on purpose.",
 }
 
 

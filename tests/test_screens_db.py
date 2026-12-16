@@ -519,3 +519,11 @@ def test_page_audit_catches_what_it_should():
            good.replace('name="a"', 'name="a" aria-describedby="missing"')]
     for page in bad:
         assert audit_page(page), page
+
+
+def test_every_refusal_a_page_can_show_has_its_own_sentence():
+    from nexus_api.web.app import STATUS
+    from nexus_api.web.screens import MESSAGES, message
+    reset_only = {"RESET_PENDING", "RESET_CLOSED"}  # only the React admin screen shows these
+    assert [c for c in STATUS if c not in reset_only and c not in MESSAGES] == []
+    assert message("SOMETHING_NEW") == "The request was refused."
