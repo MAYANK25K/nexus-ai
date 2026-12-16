@@ -38,6 +38,21 @@ export function useLoad<T>(path: string | null, seconds = 0) {
   return { data, error, reload: load }
 }
 
+const PHONE = '(max-width: 860px)'
+
+/** On a phone the list and the open item are two pages, so nothing is opened before someone chooses it. */
+export function useNarrow() {
+  const [narrow, setNarrow] = useState(() => window.matchMedia?.(PHONE).matches ?? false)
+  useEffect(() => {
+    const query = window.matchMedia?.(PHONE)
+    if (!query) return
+    const change = () => setNarrow(query.matches)
+    query.addEventListener('change', change)
+    return () => query.removeEventListener('change', change)
+  }, [])
+  return narrow
+}
+
 /** The current time, moving every few seconds, so time left never stands still. */
 export function useNow(seconds = 5) {
   const [now, setNow] = useState(Date.now)

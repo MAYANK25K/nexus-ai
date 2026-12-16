@@ -1,11 +1,9 @@
-// Pieces that the Operations and Approvals portals share.
+// Pieces that the portals share: the list on the left, the line that shows who has the problem now, and the decision.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { call, explain } from './api'
-import {
-  environment, EVENT_NAMES, left, person, risk, SERVICE_STATE, STATE_NAMES, time, when,
-} from './format'
+import { environment, EVENT_NAMES, left, person, risk, SERVICE_STATE, STATE_NAMES, time, when } from './format'
 import { mayAskAgain } from './hooks'
-import type { Approval, Detail, Incident } from './types'
+import type { Approval, Detail, Incident, State } from './types'
 import { CodeInput, Modal, Pill, Problem, riskTone } from './ui'
 
 /** An open incident asks only for the small state answer while something is waiting or running. Opening the full one is
@@ -28,91 +26,155 @@ export function useFollow(detail: Detail | null, reload: () => Promise<void>) {
   }, [id, state])
 }
 
-const BAR: Record<string, string> = { HIGH: 'b-red', CRITICAL: 'b-red', MEDIUM: 'b-amb' }
+// ---- the list ---------------------------------------------------------------------------------------------------
+export interface Group { name: string; items: Incident[]; turn?: boolean; empty?: string }
 
-export function Strips({ items, open, onOpen, now, empty }: {
-  items: Incident[]; open: string | null; onOpen: (id: string) => void; now: number; empty: string
+const TONE: Partial<Record<State, 'red' | 'amb' | 'grn' | 'blue'>> = {
+  VERIFIED: 'grn', EXECUTING: 'blue', AWAITING_APPROVAL: 'amb', FAILED: 'red', UNKNOWN: 'red', REJECTED: 'red',
+  EXPIRED: 'red', STOPPED: 'red',
+}
+
+/** Every portal opens the same way: your work on the left, in the order it needs you. */
+export function Inbox({ title, groups, open, onOpen, now, name, status, top }: {
+  title: string; groups: Group[]; open: string | null; onOpen: (id: string) => void; now: number
+  name: (i: Incident) => [string, string]; status?: (i: Incident) => string; top?: ReactNode
 }) {
-  const [all, setAll] = useState(false)
-  if (!items.length) return <div className="panel"><p className="sub">{empty}</p></div>
-  const first = items.slice(0, 3)
-  const chosen = items.find((i) => i.incident_id === open)
-  if (chosen && !first.includes(chosen)) first[2] = chosen
   return (
-    <>
-      <div className="strips">
-        {(all ? items : first).map((i) => {
-          const end = i.state === 'AWAITING_APPROVAL' && i.expires_at ? new Date(i.expires_at).getTime() : null
-          const start = i.requested_at ? new Date(i.requested_at).getTime() : 0
-          const share = end ? Math.max(0, Math.min(1, (end - now) / (end - start))) : 0
-          return (
-            <button type="button" key={i.incident_id} onClick={() => onOpen(i.incident_id)}
-              className={`strip ${BAR[i.risk ?? ''] ?? 'b-gry'} ${i.incident_id === open ? 'sel' : ''}`}
-              aria-current={i.incident_id === open ? 'true' : undefined}>
-              <span className="n"><b>{i.service ?? i.title}</b>
-                <small>{i.service ? i.title : `Reported by ${person(i.reporter)}`}</small></span>
-              {i.risk && <Pill tone={riskTone(i.risk)}>{risk(i.risk)}</Pill>}
-              <span className="tl">{end ? left(i.expires_at!, now) : STATE_NAMES[i.state]}
-                {end && <span className="bar"><i style={{ width: `${share * 100}%` }} /></span>}
-              </span>
-            </button>
-          )
-        })}
-      </div>
-      {items.length > 3 && <button type="button" className="link more" onClick={() => setAll(!all)}>
-        {all ? 'Show fewer' : `Show all ${items.length}`}</button>}
-    </>
+    <nav className="inbox" aria-label={title}>
+      <h2>{title}</h2>
+      {top}
+      {groups.map((g) => (g.items.length > 0 || g.empty) && (
+        <Section key={g.name} g={g} open={open} onOpen={onOpen} now={now} name={name} status={status} />))}
+    </nav>
   )
 }
 
-/** What really happened, with real times from the audit record. No numbers that nobody measured. */
-export function WhatHappened({ d }: { d: Detail }) {
-  const now = d.state === 'VERIFIED' ? 'RUNNING' : d.observed_state
+const FEW = 8
+
+function Section({ g, open, onOpen, now, name, status }: {
+  g: Group; open: string | null; onOpen: (id: string) => void; now: number
+  name: (i: Incident) => [string, string]; status?: (i: Incident) => string
+}) {
+  const [all, setAll] = useState(false)
+  // the open one is always in the list, also when it is an old one
+  const shown = all ? g.items : g.items.filter((i, n) => n < FEW || i.incident_id === open)
   return (
-    <section className="panel past" aria-labelledby="past">
-      <h2 id="past">What happened</h2>
-      <blockquote className="said">
+    <section>
+      <h3>{g.name}{g.items.length > 0 && <span className={g.turn ? 'count turn' : 'count'}>{g.items.length}</span>}</h3>
+      {!g.items.length && <p className="sub">{g.empty}</p>}
+      <ul>{shown.map((i) => {
+        const [first, second] = name(i)
+        const waiting = i.state === 'AWAITING_APPROVAL' && i.expires_at
+        return (
+          <li key={i.incident_id}>
+            <button type="button" className="row" onClick={() => onOpen(i.incident_id)}
+              aria-current={i.incident_id === open ? 'true' : undefined}>
+              <b>{first}</b><span className="second">{second}</span>
+              <span className="meta"><Pill tone={TONE[i.state] ?? 'gry'}>{status ? status(i) : STATE_NAMES[i.state]}</Pill>
+                <span>{waiting ? `${left(i.expires_at!, now)}${new Date(i.expires_at!).getTime() > now ? ' left' : ''}` : when(i.updated_at, now)}</span></span>
+            </button>
+          </li>
+        )
+      })}</ul>
+      {g.items.length > FEW && <button type="button" className="link" onClick={() => setAll(!all)}>
+        {all ? 'Show fewer' : `Show all ${g.items.length}`}</button>}
+    </section>
+  )
+}
+
+export function Back({ onBack }: { onBack: () => void }) {
+  return <button type="button" className="link back" onClick={onBack}>← Back to the list</button>
+}
+
+// ---- the line ---------------------------------------------------------------------------------------------------
+export interface Stop { name: string; sub: string; kind: 'done' | 'now' | 'bad' | 'todo' }
+
+/** One problem goes from hand to hand. Yellow always means: it is here now. */
+export function Line({ stops, label }: { stops: Stop[]; label: string }) {
+  return (
+    <ol className="line" aria-label={label}>
+      {stops.map((s) => (
+        <li key={s.name} className={s.kind} aria-current={s.kind === 'now' ? 'step' : undefined}>
+          <i aria-hidden="true">{s.kind === 'done' ? '✓' : s.kind === 'bad' ? '×' : ''}</i>
+          <b>{s.name}</b><span>{s.sub}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+/** Where each state stands: the number of the stop that has it now, and whether it stopped there. */
+const AT: Record<State, [number, boolean]> = {
+  REPORTED: [1, false], ROUTED: [1, false], STOPPED: [1, true], INVESTIGATED: [2, false], AWAITING_APPROVAL: [2, false],
+  REJECTED: [2, true], EXPIRED: [2, true], EXECUTING: [3, false], UNKNOWN: [3, true], FAILED: [4, true], VERIFIED: [5, false],
+}
+
+export function Handoff({ d, now }: { d: Detail; now: number }) {
+  const at = (code: string) => time(d.timeline.find((e) => e.code === code)?.at)
+  const a = d.approval
+  const s = d.state
+  const [here, bad] = AT[s]
+  const ended = !!d.recommendation && d.recommendation !== 'RESTART' // checked, and nothing to approve
+  const names: [string, string][] = [
+    ['Report', `${person(d.reporter)}, ${when(d.created_at, now)}`],
+    ['Check', here > 1 ? `NEXUS, ${at('WORKFLOW_INVESTIGATED')}` : bad ? 'Stopped by a limit' : 'IT chooses the service'],
+    ['Approval', a?.decided_at ? `${person(a.decided_by)} said ${s === 'REJECTED' ? 'no' : 'yes'}, ${time(a.decided_at)}`
+      : s === 'EXPIRED' ? 'Nobody answered in time' : a ? `${left(a.expires_at, now)} left to answer` : 'Not asked yet'],
+    ['Restart', s === 'UNKNOWN' ? 'No clear answer' : here === 3 ? 'Running now' : here > 3 ? `NEXUS, ${at('EXECUTION_STARTED')}` : 'Once, by NEXUS'],
+    ['Healthy', s === 'FAILED' ? 'It is not healthy' : here > 4 ? `NEXUS, ${at('WORKFLOW_VERIFIED')}` : 'Checked again'],
+  ]
+  const stops = (ended ? names.slice(0, 2) : names).map(([name, sub], n): Stop =>
+    ({ name, sub, kind: n < here ? 'done' : n === here ? (bad ? 'bad' : 'now') : 'todo' }))
+  return <Line stops={stops} label="Where it is now" />
+}
+
+// ---- facts and evidence -----------------------------------------------------------------------------------------
+export const observed = (d: Detail) => (SERVICE_STATE[d.observed_state ?? 'UNKNOWN'] ?? 'in an unknown state').toLowerCase()
+
+/** The side column. What people said and what was measured are kept apart. No numbers that nobody measured. */
+export function Facts({ d }: { d: Detail }) {
+  const state = d.state === 'VERIFIED' ? 'RUNNING' : d.observed_state
+  return (
+    <aside className="facts" aria-label="Facts">
+      <h2>The report</h2>
+      <blockquote>
         <b>{d.title}</b>
         {d.description && <span className="text">{d.description}</span>}
         <small>{person(d.reporter)}, {when(d.created_at)}. Their words, not checked.</small>
       </blockquote>
-      <ol className="events">
-        {d.timeline.map((e, n) => (
-          <li key={n}><time className="mono" dateTime={e.at}>{time(e.at)}</time><span>{EVENT_NAMES[e.code] ?? e.code}</span></li>
-        ))}
-      </ol>
-      {now && (
-        <p className={`big ${now === 'RUNNING' ? 'good' : now === 'UNKNOWN' ? '' : 'bad'}`}>{SERVICE_STATE[now]}
-          <small>{d.service}, {environment(d.environment).toLowerCase()}, at the last check (simulated)</small></p>
-      )}
-    </section>
+      {d.service && <>
+        <h2>The service</h2>
+        <dl>
+          <dt>Name</dt><dd>{d.service}</dd>
+          <dt>Where</dt><dd>{environment(d.environment)}</dd>
+          {state && <><dt>Last check</dt><dd><Pill tone={state === 'RUNNING' ? 'grn' : state === 'UNKNOWN' ? 'gry' : 'red'}>{SERVICE_STATE[state]}</Pill></dd></>}
+          {d.approval && <><dt>Risk</dt><dd><Pill tone={riskTone(d.approval.risk)}>{risk(d.approval.risk)}</Pill></dd></>}
+        </dl></>}
+    </aside>
   )
 }
 
-export function DarkBar({ lead, items }: { lead: ReactNode; items: [string, ReactNode][] }) {
-  const [open, setOpen] = useState<number | null>(null)
+/** Details on demand: closed until someone wants them, or open when they carry a warning. */
+export function Fold({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) {
+  return <details className="fold" open={open}><summary>{title}</summary><div>{children}</div></details>
+}
+
+export function History({ d }: { d: Detail }) {
   return (
-    <section className="dark detail" aria-label="Details">
-      <div className="row"><div className="lead">{lead}</div>
-        {items.map(([name], n) => (
-          <button type="button" key={n} className="tb" aria-expanded={open === n} aria-controls="detail-body"
-            onClick={() => setOpen(open === n ? null : n)}>{name}</button>
-        ))}
-      </div>
-      <div id="detail-body">{open !== null && items[open] && <div className="body">{items[open][1]}</div>}</div>
-    </section>
+    <Fold title="Full history">
+      <ol className="events">{d.timeline.map((e, n) => (
+        <li key={n}><time dateTime={e.at}>{when(e.at)}</time><span>{EVENT_NAMES[e.code] ?? e.code}</span></li>))}</ol>
+    </Fold>
   )
 }
 
 export function Sources({ d }: { d: Detail }) {
-  if (!d.sources?.length) return <p className="m">No runbook was found for this.</p>
+  if (!d.sources?.length) return <p>No runbook was found for this.</p>
   return (
     <ul className="sources">
-      {d.sources.map((s, n) => (
-        <li key={s.id}>{s.title
-          ? <><b><span className="ref">{n + 1}</span> {s.title}</b><blockquote className="text">{s.text}</blockquote></>
-          : <span className="m"><span className="ref">{n + 1}</span> A runbook of another department. You may not read it.</span>}
-        </li>
+      {d.sources.map((s) => (
+        <li key={s.id}>{s.title ? <><b>{s.title}</b><blockquote className="text">{s.text}</blockquote></>
+          : <span className="sub">A runbook of another department. You may not read it.</span>}</li>
       ))}
     </ul>
   )
@@ -122,6 +184,40 @@ export const actionLine = (a: Approval) =>
   `${a.action.tool} · ${a.action.args.service ?? ''} · ${environment(a.action.environment).toLowerCase()}`
 
 const grouped = (hash: string) => hash.slice(0, 32).toUpperCase().match(/.{8}/g)!.join(' ')
+
+// ---- deciding ---------------------------------------------------------------------------------------------------
+const BLOCKED: Record<string, string> = {
+  FORBIDDEN: 'Another role decides this one.',
+  SELF_APPROVAL: 'You asked for this, so another person must decide.',
+  EXPIRED: 'This request has expired. Nothing ran.',
+  NOT_PENDING: 'This was already decided.',
+}
+
+/** One question, what each answer leads to, two buttons. */
+export function Decision({ d, now, onDecide }: {
+  d: Detail; now: number; onDecide: (kind: 'approve' | 'reject') => void
+}) {
+  const a = d.approval!
+  const late = new Date(a.expires_at).getTime() <= now
+  const blocked = a.blocked_by ?? (late ? 'EXPIRED' : null)
+  return (
+    <section className={`card ${blocked ? '' : 'turn'}`} aria-labelledby="decide">
+      <h2 id="decide">{blocked ? 'You cannot decide this one' : 'Your answer is needed'}</h2>
+      {blocked && <p>{BLOCKED[blocked] ?? blocked}</p>}
+      <dl className="answers">
+        <dt>If you approve</dt><dd>It restarts once, right away. NEXUS then checks that it is healthy.</dd>
+        <dt>If you reject</dt><dd>Nothing runs. {person(a.requested_by)} sees your answer.</dd>
+        <dt>If nobody answers</dt><dd>{late ? `The request expired at ${time(a.expires_at)}. Nothing ran.`
+          : `The request expires at ${time(a.expires_at)}, in ${left(a.expires_at, now)}. Nothing runs.`}</dd>
+      </dl>
+      <div className="buttons">
+        <button type="button" className="btn pri" disabled={!!blocked} onClick={() => onDecide('approve')}>Approve restart</button>
+        <button type="button" className="btn dang" disabled={!!blocked} onClick={() => onDecide('reject')}>Reject</button>
+      </div>
+      {!blocked && <p className="sub">You confirm with your sign-in code on the next step.</p>}
+    </section>
+  )
+}
 
 /** The exact action, then the code. The code is checked first; only then is the decision sent, with the hash of what is
  *  on this screen, so a changed action is refused by the server. */
@@ -153,50 +249,38 @@ export function DecideModal({ d, approve, onClose, onDone }: {
   return (
     <Modal title={approve ? `Approve: restart ${name}` : `Reject: restart ${name}`} onClose={onClose} busy={busy}>
       <form onSubmit={(e) => { e.preventDefault(); void send() }}>
-        <p className="sub">{approve
+        <p>{approve
           ? `It runs once, right away, in ${environment(a.action.environment).toLowerCase()}.`
           : `Nothing will run. ${person(a.requested_by)} will see that it was rejected.`}</p>
-        <div className="box"><div className="mono">{actionLine(a)}</div>
-          <div className="m small">Locked as <span className="mono">{grouped(a.action_hash)}</span></div></div>
-        {approve && <label className="chk"><input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} />
+        <div className="exact"><b className="mono">{actionLine(a)}</b>
+          <small>Locked as <span className="mono">{grouped(a.action_hash)}</span></small></div>
+        {approve && <label className="tick"><input type="checkbox" checked={read} onChange={(e) => setRead(e.target.checked)} />
           <span>I have read the exact action, and I know that a restart does not fix the cause</span></label>}
         <CodeInput label="Your sign-in code" value={code} onChange={setCode} describedBy="decide-error" autoFocus={!approve} />
         <Problem text={error} id="decide-error" />
-        <div className="mbtns">
-          <button type="button" className="btn quiet" onClick={onClose} disabled={busy}>Go back</button>
+        <div className="buttons">
           <button className={`btn ${approve ? 'pri' : 'dang'}`} disabled={busy || code.length !== 6 || (approve && !read)}>
             {busy ? 'Sending…' : approve ? 'Approve restart' : 'Reject'}</button>
+          <button type="button" className="btn" onClick={onClose} disabled={busy}>Go back</button>
         </div>
       </form>
     </Modal>
   )
 }
 
-/** Four steps with their real times. The step where it stopped is marked. */
-export function Track({ d }: { d: Detail }) {
-  const at = (code: string) => time(d.timeline.find((e) => e.code === code)?.at)
-  const s = d.state
+/** The result of a request, in one sentence each. The same words for everyone who may see it. */
+export function Outcome({ d }: { d: Detail }) {
   const a = d.approval
-  const step = s === 'AWAITING_APPROVAL' || s === 'REJECTED' || s === 'EXPIRED' ? 1
-    : s === 'EXECUTING' || s === 'FAILED' || s === 'UNKNOWN' ? 2 : s === 'VERIFIED' ? 4 : 0
-  const bad = ['REJECTED', 'EXPIRED', 'FAILED', 'UNKNOWN', 'STOPPED'].includes(s)
-  const steps: [string, string][] = [
-    ['Proposed', a ? `${time(a.requested_at)}, ${person(a.requested_by)}` : 'Ready to send'],
-    ['Approved', s === 'REJECTED' ? `${person(a?.decided_by)} said no` : s === 'EXPIRED' ? 'No answer in time'
-      : a?.decided_at ? `${time(a.decided_at)}, ${person(a.decided_by)}` : a ? 'Waiting' : 'Not asked yet'],
-    ['Restart runs', s === 'FAILED' ? 'It did not work' : s === 'UNKNOWN' ? 'Result unknown' : at('EXECUTION_STARTED')],
-    ['Checked', s === 'VERIFIED' ? `${at('WORKFLOW_VERIFIED')}, healthy` : ''],
-  ]
-  return (
-    <ol className="track">
-      {steps.map(([name, sub], n) => {
-        const kind = n < step ? 'done' : n === step ? (bad ? 'bad' : 'now') : 'todo'
-        return (
-          <li key={name} className={kind} aria-current={kind === 'now' ? 'step' : undefined}>
-            <i aria-hidden="true">{kind === 'done' ? '✓' : kind === 'bad' ? '×' : ''}</i><b>{name}</b><span>{sub}</span>
-          </li>
-        )
-      })}
-    </ol>
-  )
+  const text: Partial<Record<State, ['grn' | 'amb' | 'red' | 'blue', string, string]>> = {
+    EXECUTING: ['blue', 'Approved. The restart is running.', 'This page follows it by itself.'],
+    VERIFIED: ['grn', 'Fixed for now', `${d.service} restarted once and was healthy afterwards. The cause is still open, so someone should look for it.`],
+    FAILED: ['red', 'The restart did not work', `${d.service} is not healthy. Do not restart it again. Follow the runbook from here.`],
+    UNKNOWN: ['red', 'We do not know if the restart happened', 'There was no clear answer, so it is never repeated by itself. Check the service by hand.'],
+    REJECTED: ['amb', `${person(a?.decided_by)} said no`, 'Nothing ran. Handle this one by hand.'],
+    EXPIRED: ['amb', 'The request expired', 'Nobody answered in time, and nothing ran. Handle this one by hand.'],
+  }
+  const found = text[d.state]
+  if (!found) return null
+  const [tone, head, body] = found
+  return <section className={`card t-${tone}`} aria-live="polite"><h2>{head}</h2><p>{body}</p></section>
 }

@@ -92,6 +92,7 @@ same controls apply to them.
 | `infra` | Docker Compose |
 | `tests` | Checks that must pass before anything merges |
 | `docs` | Specifications, threat model, security decisions, build plan, release evidence |
-| `apps/web`, `design` | Placeholder and clickable prototypes for the later React or Next.js portals |
+| `apps/web` | The five portals in React |
+| `design` | The first clickable prototypes (the look was replaced, see D-20) |
 
 Developers: `python -m pip install --require-hashes -r requirements-dev.lock`, then `python -m pytest -q`.

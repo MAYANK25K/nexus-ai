@@ -47,6 +47,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Structured logs with no secrets or personal data; model errors answer 502 or 503; anchors must be signed outside local development; emergency approval confirmed off | LOG-01, APR-13 (switched off) | https://github.com/MAYANK25K/nexus-ai/pull/42 |
 | MVP release: one-command demo setup and start, LangSmith tracing opt-in for the supervisor (tested against a fake endpoint), restore drill checks department documents, release checklist and SBOM | LS-01 to LS-03, OPS-02 | https://github.com/MAYANK25K/nexus-ai/pull/43 |
 | Portals for the five roles (React, served by the same server), their read routes checked by role, audit record check on the server, strict browser rules (CSP with trusted types), idle screens stop polling; settings never print their secrets | AUTHZ-01, AUTHZ-03, WEB-03, AUD-07 | https://github.com/MAYANK25K/nexus-ai/pull/44 |
+| One layout for all portals with a line that shows who has the problem now; on a phone nothing is opened (and recorded as read) before someone chooses it | WEB-02 (kept) | https://github.com/MAYANK25K/nexus-ai/pull/45 |
 
 ## Not implemented yet (do not rely on these)
 - Deferred by the MVP scope (docs/MVP_SCOPE.md): reranking, version conflict and staleness notes (Phase 3); ranked hypotheses, the full AI-01 to 13 set and an investigation baseline with a real model (Phase 4); the emergency approval path, which stays switched off, and the duplicate execution tabletop (Phase 5); keyboard audit and Playwright journeys (Phase 6); audit export (Phase 7); experiments, dashboards and regression gates (Phase 8); dynamic scans and an outside security review (Phase 9).
@@ -89,3 +90,4 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 16 Dec 2026: auditor verifier, plain screens and supervisor merged; structured logs and MVP polish.
 - 16 Dec 2026: MVP release: one-command demo setup, opt-in LangSmith tracing, restore drill, release checklist.
 - 16 Dec 2026: React portals for the five roles, after the design in design/portals (D-20, D-38).
+- 16 Dec 2026: the portals redesigned after the owner's trial: one layout for all roles and a line that shows who has the problem now (D-20).

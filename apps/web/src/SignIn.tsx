@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { ApiError, call, explain } from './api'
 import { QrCode } from './QrCode'
 import type { Me } from './types'
-import { CodeInput, Problem } from './ui'
+import { CodeInput, Logo, Problem } from './ui'
 
 function useSubmit() {
   const [busy, setBusy] = useState(false)
@@ -26,8 +26,17 @@ function useSubmit() {
 export function SignIn({ me, onDone, onSignOut }: { me: Me | null; onDone: () => Promise<void>; onSignOut: () => void }) {
   return (
     <main className="door">
-      <div className="logo"><i aria-hidden="true">N</i>NEXUS</div>
-      <div className="panel">
+      <section className="story">
+        <Logo />
+        <h2>One problem, one line, until it is fixed.</h2>
+        <ol>
+          <li><b>Report</b>Anyone says what is wrong, in their own words.</li>
+          <li><b>Check</b>IT and NEXUS look at the service.</li>
+          <li><b>Approve</b>A second person says yes before anything runs.</li>
+          <li><b>Fixed</b>It is checked again, and every step is recorded.</li>
+        </ol>
+      </section>
+      <div className="form">
         {!me ? <Password onDone={onDone} /> : me.mfa_enrolled ? <Code onDone={onDone} /> : <Enroll onDone={onDone} />}
         {me && <button type="button" className="link" onClick={onSignOut}>Use another account</button>}
       </div>
@@ -91,7 +100,7 @@ function Code({ onDone }: { onDone: () => Promise<void> }) {
   return (
     <form onSubmit={submit}>
       <h1>Your sign-in code</h1>
-      <p className="sub">Open your authenticator app and type the 6 digits for NEXUS.</p>
+      <p className="lead">Open your authenticator app and type the 6 digits for NEXUS.</p>
       <CodeInput label="Code" value={code} onChange={setCode} describedBy="code-error" autoFocus />
       <Problem text={error} id="code-error" />
       <button className="btn pri" disabled={busy || code.length !== 6}>Continue</button>
@@ -114,11 +123,11 @@ function Enroll({ onDone }: { onDone: () => Promise<void> }) {
     return (
       <div>
         <h1>Keep these recovery codes</h1>
-        <p className="sub">If you lose your phone, each one signs you in once. They are shown only now.</p>
+        <p className="lead">If you lose your phone, each one signs you in once. They are shown only now.</p>
         <ul className="recovery mono">{recovery.map((c) => <li key={c}>{c}</li>)}</ul>
-        <label className="chk"><input type="checkbox" checked={kept} onChange={(e) => setKept(e.target.checked)} />
+        <label className="tick"><input type="checkbox" checked={kept} onChange={(e) => setKept(e.target.checked)} />
           I have saved them somewhere safe</label>
-        <button type="button" className="btn pri gap" disabled={!kept} onClick={() => void onDone()}>Open NEXUS</button>
+        <button type="button" className="btn pri" disabled={!kept} onClick={() => void onDone()}>Open NEXUS</button>
       </div>
     )
   }
@@ -126,7 +135,7 @@ function Enroll({ onDone }: { onDone: () => Promise<void> }) {
     return (
       <div>
         <h1>Set up your sign-in code</h1>
-        <p className="sub">Your role can read or change important things, so a password alone is not enough. You need a
+        <p className="lead">Your role can read or change important things, so a password alone is not enough. You need a
           free authenticator app on your phone, for example Google Authenticator or Aegis.</p>
         <Problem text={error} />
         <button type="button" className="btn pri" disabled={busy} onClick={() => void begin()}>Start</button>
@@ -138,7 +147,7 @@ function Enroll({ onDone }: { onDone: () => Promise<void> }) {
       <h1>Scan this with the app</h1>
       <QrCode text={setup.otpauth_uri} />
       <details><summary>I cannot scan it</summary>
-        <p className="sub">Type this key into the app and choose “time-based”.</p>
+        <p className="lead">Type this key into the app and choose “time-based”.</p>
         <p className="mono key">{setup.secret.match(/.{1,4}/g)?.join(' ')}</p>
       </details>
       <CodeInput label="Then type the 6 digits it shows" value={code} onChange={setCode} describedBy="enroll-error" />
