@@ -1,6 +1,6 @@
 # Security Decisions
 
-Status: Phase 0 final review draft (revision 5). Every decision below is a plan; nothing is implemented yet.
+Status: kept current. Each row says whether it is decided, built or still open. What is built, with proof, is in PROJECT_STATUS.md.
 
 "Decided" means the design is fixed and a test will prove it. "Open" means a named person must choose, and the date or phase by which they must.
 

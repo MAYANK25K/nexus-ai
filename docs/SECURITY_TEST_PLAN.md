@@ -1,6 +1,6 @@
 # Security Test Plan
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## Rules
 - Security tests start in the phase that builds the feature and stay in the regression suite.

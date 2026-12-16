@@ -5,7 +5,7 @@ Plain rules, easy to read:
   2. Every test a threat lists exists in SECURITY_TEST_PLAN.md.
   3. Every test in the plan belongs to at least one threat (TRACE-* is exempt).
   4. Every test prefix (AUTH, RLS, ...) has a place to run in the plan.
-  5. Every document starts with a Status line that says its controls are planned.
+  5. Every document starts with a Status line.
 Run:  python tools/check_traceability.py docs
 """
 import re

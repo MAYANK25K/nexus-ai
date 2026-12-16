@@ -1,6 +1,6 @@
 # Security Threat Model
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## Method
 Rating is inherent risk (before controls): impact (1-3) times likelihood (1-3). 9 Critical, 6 High, 3-4 Medium, 1-2 Low. Likelihood values are estimates to revisit after each phase.

@@ -1,6 +1,6 @@
 # AI Evaluation Strategy
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## Principles
 Deterministic checks decide security. Model judges only add a quality signal. No result is reported unless it was run.

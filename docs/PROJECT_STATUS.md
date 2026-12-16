@@ -91,3 +91,4 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 16 Dec 2026: MVP release: one-command demo setup, opt-in LangSmith tracing, restore drill, release checklist.
 - 16 Dec 2026: React portals for the five roles, after the design in design/portals (D-20, D-38).
 - 16 Dec 2026: the portals redesigned after the owner's trial: one layout for all roles and a line that shows who has the problem now (D-20).
+- 16 Dec 2026: complete guide (GUIDE.md), lessons (WHAT_WE_LEARNED.md) and a new README with screenshots.

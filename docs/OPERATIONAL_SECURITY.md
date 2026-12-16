@@ -1,6 +1,6 @@
 # Operational Security
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 All numbers marked "proposed" are starting values. They are tuned from measurement and recorded in SECURITY_DECISIONS.md. Tool names are proposals and are confirmed in Phase 1.
 

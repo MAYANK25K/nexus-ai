@@ -1,6 +1,6 @@
 # Build Plan
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## The benchmark workflow
 Employee reports an incident, agents investigate, a recommendation cites its evidence, a person approves, the worker runs a simulated action, the result is verified, and the audit log records it. Every phase either builds this path or makes it better. V1 scope is unchanged.
