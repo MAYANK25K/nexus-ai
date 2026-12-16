@@ -2,14 +2,93 @@
 
 A multi-tenant IT-operations platform where AI agents investigate and propose, and people approve before anything runs.
 
-**Status:** Phase 1 (foundation). Phase 0 documents are in [`docs/`](docs/); start with `docs/PROJECT_STATUS.md`.
+**Status: MVP demo release (`v1.0.0-mvp`). Not independently reviewed. Not for real customers or real data.**
+The service it restarts is a simulation, and the default "AI" is a rule-based stand-in. What is and is not built is
+listed in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).
+
+## Run the demo
+
+Everything runs on your own computer. No cloud service and no payment.
+
+You need: Python 3.11 or newer, Docker Desktop (running) and an authenticator app on your phone.
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --require-hashes -r requirements.lock
+
+python tools/demo.py setup     # once: settings, database, demo accounts (passwords are printed once)
+python tools/demo.py start     # then open http://127.0.0.1:8000/ui/login
+```
+
+`setup` fills only the settings that are missing in `.env` and never prints them. Use the address exactly as written
+(`127.0.0.1`, not `localhost`). The demo has its own database (port 5434), separate from any development database.
+
+### The demo, step by step
+
+Four accounts: `admin@`, `employee@`, `operator@` and `manager@demo.nexus.test`. At its first sign-in each one shows a
+setup key: type it into your authenticator app (time-based) and enter the 6-digit code. Each code works once, so wait
+for the next one if a code is refused.
+
+| Who | Does what |
+|---|---|
+| employee | Report an incident: "Payments checkout is failing" |
+| operator | Incidents, open it, investigate service `payments-api`, environment `PRODUCTION`, then "Request the restart" |
+| manager | Pending decisions, read the action and the cited runbook, enter a new code, Approve |
+| anyone above | Open the incident again after a few seconds: state `VERIFIED` |
+
+Sign out between people, or use separate browser profiles.
+
+Then check the audit trail (the tamper-evident record of every step):
+
+```powershell
+python tools/demo.py verify
+```
+
+It should end with "every chain matches the trusted anchors". Forgot the passwords? `python tools/demo.py passwords`.
+Stop the website with Ctrl+C and the database with `python tools/demo.py stop`.
+
+## Watch the AI steps in LangSmith (optional)
+
+Off by default. The free Developer plan needs no card; without one, LangSmith stops accepting traces at its monthly
+limit (5,000) instead of charging. **Do not add a card.** Check the current terms on their
+[billing page](https://docs.langchain.com/langsmith/billing) before you start.
+
+1. Sign up at https://smith.langchain.com and create an API key (Settings, API Keys).
+2. Add these lines to your own `.env` (never put the key in a chat, a commit or a screenshot):
+
+```
+NEXUS_ENV=staging
+NEXUS_LANGSMITH_API_KEY=your-key
+NEXUS_LANGSMITH_SAMPLING=1.0
+NEXUS_LANGSMITH_POLICY=redacted_content
+# only if your account is in the EU region:
+# NEXUS_LANGSMITH_URL=https://eu.api.smith.langchain.com
+```
+
+3. Restart the website and run an investigation. In LangSmith, the `default` project shows the `supervisor` run with
+   its `router`, `investigation` and `remediation` steps.
+
+You will see the steps, timings and codes, but not the incident or runbook text: it is replaced by its length and a
+fingerprint before anything leaves your computer. Use made-up data only. To switch it off again, remove the lines.
+
+## Use a real local model (optional)
+
+Install [Ollama](https://ollama.com), pull a model, and add to `.env`: `NEXUS_LLM=ollama`,
+`NEXUS_OLLAMA_URL=http://127.0.0.1:11434`, `NEXUS_CHAT_MODEL=llama3.1:8b`. Its answers have not been evaluated; the
+same controls apply to them.
+
+## Where things are
 
 | Folder | What lives there |
 |---|---|
-| `apps/api` | The backend (FastAPI), built from Phase 2 |
-| `apps/web` | The five portals (Next.js), built from Phase 6 |
-| `worker` | Background jobs that run approved actions |
-| `infra` | Docker Compose and other setup that makes every machine the same |
+| `apps/api` | The backend (FastAPI), the agents and the plain HTML screens |
+| `db` | Database roles, row-level security and migrations |
+| `ops` | Backups, restore drill, alerts, logs |
+| `tools` | Demo setup, audit verifiers and other command-line helpers |
+| `infra` | Docker Compose |
 | `tests` | Checks that must pass before anything merges |
-| `docs` | Specifications, threat model, security decisions, build plan |
-| `design` | Clickable UI prototypes for the five portals |
+| `docs` | Specifications, threat model, security decisions, build plan, release evidence |
+| `apps/web`, `design` | Placeholder and clickable prototypes for the later React or Next.js portals |
+
+Developers: `python -m pip install --require-hashes -r requirements-dev.lock`, then `python -m pytest -q`.

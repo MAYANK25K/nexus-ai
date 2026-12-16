@@ -6,8 +6,10 @@ NEXUS_PG_MODE=local (CI) runs the tools directly; the default "docker" mode runs
 import os
 import shutil
 import stat
+import sys
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -162,3 +164,49 @@ def test_ops07_database_roles_cannot_write_files_on_the_server(env):
             with pytest.raises(Exception, match="permission denied"):
                 c.execute("COPY (SELECT 1) TO '/tmp/nexus_should_not_exist'")
     assert not os.path.exists("/tmp/nexus_should_not_exist")
+
+
+@pytest.fixture
+def scratch_copy(env):
+    """A copy of the database that a test may damage; yields its name and drops it afterwards."""
+    pg = PgSettings.from_env()
+    name = "nexus_bad_" + uuid.uuid4().hex[:8]
+    with connect(pg.user, pg.password, "postgres") as a:
+        a.autocommit = True
+        a.execute(f'CREATE DATABASE "{name}"')
+    try:
+        pg.restore(pg.dump(), name)
+        yield name
+    finally:
+        with connect(pg.user, pg.password, "postgres") as a:
+            a.autocommit = True
+            a.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+
+
+@pytest.fixture(scope="module")
+def department_document(env):
+    """What the demo has: an approved runbook that belongs to a department."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+    import seed_demo
+    tag = uuid.uuid4().hex[:8]
+    return seed_demo.seed(f"Restore drill {tag}", f"drill-{tag}.nexus.test")
+
+
+def drill_of(pg, keys, database, tmp_path):
+    private, public = keys
+    path = write_backup(tmp_path, crypto.encrypt(pg.dump(database), public), datetime.now(timezone.utc))
+    return restore_drill(pg, path, private, PASSPHRASE)
+
+
+def test_ops02_drill_passes_when_every_document_belongs_to_a_department(pg, keys, department_document, scratch_copy,
+                                                                       tmp_path):
+    with connect(pg.user, pg.password, scratch_copy) as c:
+        c.execute("DELETE FROM app.documents WHERE department_id IS NULL")
+    assert drill_of(pg, keys, scratch_copy, tmp_path)["ok"]
+
+
+def test_ops02_drill_detects_broken_department_isolation(pg, keys, department_document, scratch_copy, tmp_path):
+    with connect(pg.user, pg.password, scratch_copy) as c:
+        c.execute("DROP POLICY department_isolation ON app.documents")
+    with pytest.raises(AssertionError, match="row security does not isolate departments"):
+        drill_of(pg, keys, scratch_copy, tmp_path)

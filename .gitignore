@@ -24,3 +24,7 @@ backups/
 *.pem
 
 uploads_quarantine/
+
+# Made by tools/demo.py on your computer: signing key folder and anchor copies
+keys/
+anchors/

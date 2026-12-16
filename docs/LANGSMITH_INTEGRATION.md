@@ -1,6 +1,6 @@
 # LangSmith Integration
 
-Status: Phase 1 Step 6 done: the spike results are recorded at the end, and the controls in layers 1 to 7 are implemented in `apps/api/nexus_api/observability/langsmith/` and tested against a fake endpoint. The real LangSmith service has not been contacted.
+Status: Phase 1 Step 6 done: the spike results are recorded at the end, and the controls in layers 1 to 7 are implemented in `apps/api/nexus_api/observability/langsmith/` and tested against a fake endpoint. The real LangSmith service has not been contacted. Since the MVP release the supervisor run is traced when explicitly switched on (decision D-37; how to: README.md).
 
 ## Role
 LangSmith is the AI debugging and evaluation workspace for the engineering team. OpenTelemetry stays for system telemetry. PostgreSQL stays the business audit log. Tenants never get LangSmith access.

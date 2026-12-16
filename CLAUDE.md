@@ -48,9 +48,10 @@ Worktrees live outside the repo (`../nexus-ai-<slug>`, branch `feat/<slug>`), ea
   - 2.5 audit chain (AUD-01 to 06, 09, 10): merged (PR #17).
   - 2.6 delayed MFA reset, sole-admin platform reset, fresh reauthentication (MFA-05, 08, AUTHZ-02): merged (PR #18). Phase 2 tagged `v0.2.0`.
 - Phase 2b (vertical slice) is DONE and tagged `v0.3.0`: tool gateway (#22), approvals (#25), anchor writer (#23), execution worker (#28), knowledge retrieval (#29), scheduler (#31), end-to-end slice (#32), demo process (#33). Review: docs/PHASE_2B_REVIEW.md.
-- Demo: `python -m db.setup`, `python tools/seed_demo.py`, `python -m nexus_api.web` (runs the scheduler in-process).
+- MVP demo release `v1.0.0-mvp` (16 Dec 2026), not independently reviewed: Phases 3 to 8 MVP parts, PRs #35 to #43.
+- Demo: `python tools/demo.py setup`, then `python tools/demo.py start` (README.md).
 - Parallel work: agents build in separate git worktrees, each with its own database (`POSTGRES_DB=nexus_wt_*`) and a reserved migration number; only the coordinator merges, one PR at a time.
 - Known weaknesses to fix later: backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before real users); meteorjson maintenance ends 31 May 2027 (D-22).
 
 ## Next task
-Phase 3 MVP remainder (docs/MVP_SCOPE.md): upload API routes, upload -> parse -> chunks, document version approval flow, one recorded retrieval baseline. Then Phase 4 MVP (real supervisor with Ollama behind the same controls, TOOL-02, TOOL-04). Use parallel worktrees outside the repo for independent pieces.
+After the MVP, about one PR per phase (owner prefers few PRs): knowledge quality, agents with a real model and evaluation, emergency approval, the React or Next.js frontend, admin and auditor screens with independent storage (D-13), then hardening and `v1.0.0`. Open release lines: docs/release/CHECKLIST.md.

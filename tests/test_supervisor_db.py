@@ -6,6 +6,7 @@ CI (REQUIRE_DB=1).
 """
 import json
 import uuid
+from contextlib import contextmanager
 
 import psycopg
 import pytest
@@ -244,3 +245,18 @@ def test_the_database_never_gives_a_budget_back(s):
     with pytest.raises(psycopg.Error):  # a run cannot start with a budget already "spent" either way
         admin_sql(insert, uuid.uuid4(), s.tenant, fresh, 5)
     admin_sql(insert, uuid.uuid4(), s.tenant, fresh, 0)  # control: the same insert with nothing spent works
+
+
+# ---- tracing is wired into the real run (D-37) ------------------------------------------------------------------
+def test_investigate_runs_inside_the_tracer_for_the_callers_tenant(s):
+    seen = []
+
+    class SpyTracer:
+        @contextmanager
+        def run(self, tenant_id, agent):
+            seen.append((tenant_id, agent))
+            yield
+
+    s.app.state.workflow._tracer = SpyTracer()
+    investigate(s, report(s, BENIGN))
+    assert seen == [(s.tenant, "supervisor")]

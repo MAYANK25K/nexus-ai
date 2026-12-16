@@ -171,7 +171,7 @@ def test_file02_parser_timeout_keeps_the_file_quarantined(org):
 
 def test_upload_fails_closed_without_an_upload_directory(org, monkeypatch):
     org.w.app.state.upload_dir = None
-    monkeypatch.delenv("NEXUS_UPLOAD_DIR", raising=False)
+    monkeypatch.setenv("NEXUS_UPLOAD_DIR", "")  # blank, not deleted: every connection re-reads .env
     r = upload(org.author, org.doc, GOOD_TEXT.encode())
     assert (r.status_code, r.json()) == (503, {"code": "UPLOAD_UNAVAILABLE"})
 

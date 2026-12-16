@@ -51,6 +51,7 @@ from nexus_api.identity.service import IdentityError
 from nexus_api.identity.sessions import SessionInfo, SessionService
 from nexus_api.knowledge.access import KnowledgeError
 from nexus_api.knowledge.retrieval import Retriever, default_embedder
+from nexus_api.observability.langsmith.runtime import Tracer, tracer_from_env
 from nexus_api.tools.budget import BUDGET_CODES, BudgetExceeded, RunBudget, estimate_tokens
 from nexus_api.tools.gateway import ActionProposal, ToolError, ToolGateway, ToolResult
 from nexus_api.workflow import fake_model
@@ -150,7 +151,8 @@ class WorkflowService:
     def __init__(self, sessions: SessionService, gateway: ToolGateway, approvals: ApprovalService,
                  executions: ExecutionService, *, app_password: str | None = None,
                  audit_keys: audit.AuditKeys | None = None, embedder=None,
-                 budget_factory: Callable[[], RunBudget] = RunBudget, llm: LLM | None = None):
+                 budget_factory: Callable[[], RunBudget] = RunBudget, llm: LLM | None = None,
+                 tracer: Tracer | None = None):
         self._sessions, self._gateway = sessions, gateway
         self._approvals, self._executions = approvals, executions
         self._password = app_password or os.environ["NEXUS_APP_PASSWORD"]
@@ -158,6 +160,7 @@ class WorkflowService:
         self._embedder = embedder
         self._budget_factory = budget_factory
         self._llm = llm if llm is not None else llm_from_env()
+        self._tracer = tracer if tracer is not None else tracer_from_env()  # off unless opted in (D-37)
 
     # ---- plumbing --------------------------------------------------------------------------------------------
     @contextmanager
@@ -304,7 +307,8 @@ class WorkflowService:
                          start=ROUTER if first_state == "REPORTED" else INVESTIGATION)
         state = lambda: "ROUTED" if first_state == "ROUTED" or ctx.route else "REPORTED"  # noqa: E731
         try:
-            outcome = Supervisor(self._llm).run(ctx)
+            with self._tracer.run(info.tenant_id, "supervisor"):
+                outcome = Supervisor(self._llm).run(ctx)
         except BudgetExceeded as exc:
             raise self._stopped(info, run_id, iid, state(), exc.code, budget, "INVESTIGATE") from None
         except ToolError as exc:
