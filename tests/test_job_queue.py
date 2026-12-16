@@ -106,6 +106,18 @@ def test_queue_02_abandoned_job_returns_after_lease_expiry_and_runs_once(queue):
     assert status_of(first.id) == "succeeded"
 
 
+def test_queue_02_a_worker_that_lost_its_lease_can_change_nothing(queue):
+    queue.enqueue(uuid.uuid4(), "triage", {})
+    old = queue.claim("w1")
+    with connect_admin() as admin:
+        admin.execute("UPDATE app.jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s", (old.id,))
+    new = queue.claim("w2")
+    assert queue.fail(old, "w1", "LATE") == "lease_lost"
+    assert queue.defer(old, "w1", 0, "LATE") is False
+    assert queue.dead_letter(old, "w1", "LATE") is False
+    assert status_of(new.id) == "running" and queue.dead == [] and queue.complete(new, "w2") is True
+
+
 def test_queue_03_two_workers_never_claim_the_same_job(queue):
     n_jobs, n_workers = 80, 8
     t = uuid.uuid4()

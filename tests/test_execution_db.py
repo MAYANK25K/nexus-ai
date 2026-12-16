@@ -157,8 +157,37 @@ def test_worker_runs_verifies_and_audits_every_step(apr, exs, org, tenant, queue
     assert job(e.job_id)[0] == "succeeded" and w.run_once() is None
     assert restarts(server) == 1 and server.status("payments-api", "PRODUCTION")["healthy"]
     assert [x[0] for x in events(tenant, e.id)] == ["EXECUTION_QUEUED", "EXECUTION_STARTED", "EXECUTION_SUCCEEDED"]
-    assert ("APPROVAL_USE_DENIED", {"op": "DISPATCH"}) not in events(tenant, a.id)
+    assert "APPROVAL_USE_DENIED" not in [x[0] for x in events(tenant, a.id)]
     assert chain_ok(tenant)
+
+
+def test_a_restart_that_does_not_help_is_failed_not_succeeded(apr, exs, org, tenant, queue, server):  # noqa: F811
+    e = exs.submit(tenant, approved(apr, org, restart()).id, restart())
+    w = make_worker(queue, apr, server)
+    dispatch = w._executor.dispatch
+
+    def still_broken(action):
+        result = dispatch(action)
+        with server._lock:
+            server._state[("payments-api", "PRODUCTION")] = "DEGRADED"
+        return result
+
+    w._executor.dispatch = still_broken
+    assert w.run_once().outcome == "FAILED" and execution(e.id)[:3] == ("FAILED", 1, "VERIFY_FAILED")
+
+
+def test_a_check_that_gets_no_answer_after_the_restart_is_unknown(apr, exs, org, tenant, queue, server):  # noqa: F811
+    e = exs.submit(tenant, approved(apr, org, restart()).id, restart())
+    w = make_worker(queue, apr, server)
+    w._executor.verify = lambda action: (_ for _ in ()).throw(ConnectionError("down"))
+    assert w.run_once().outcome == "UNKNOWN" and execution(e.id)[:3] == ("UNKNOWN", 1, "VERIFY_UNKNOWN")
+
+
+def test_a_target_that_says_no_is_failed(apr, exs, org, tenant, queue, server):  # noqa: F811
+    e = exs.submit(tenant, approved(apr, org, restart()).id, restart())
+    server.restart = lambda service, environment: {"accepted": False}
+    assert make_worker(queue, apr, server).run_once().outcome == "FAILED"
+    assert execution(e.id)[:3] == ("FAILED", 1, "REJECTED_BY_TARGET")
 
 
 # It runs once, even if two workers have it

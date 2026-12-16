@@ -109,7 +109,7 @@ def test_each_job_runs_on_its_own_interval():
     for _ in range(25):
         s.tick()
         ft.t += 10
-    assert log.count("f") == 25 or log.count("f") >= 23
+    assert log.count("f") == 25
     assert log.count("s") == 3  # after 0, 100 and 200 seconds. rng is 0.5, which means no jitter
 
 
