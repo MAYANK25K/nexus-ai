@@ -1,11 +1,9 @@
-"""TOTP MFA and recovery codes (MFA-01 to MFA-04, AUTH-03; Decision D-03).
+"""The second proof at sign-in: the 6-digit code from a phone app (TOTP), the recovery codes for a lost phone, and the
+slow reset an admin can start for somebody else.
 
-- TOTP is RFC 6238 (HMAC-SHA1, 6 digits, 30 s steps), written on the standard library so no new dependency.
-- The TOTP secret is stored only AES-GCM encrypted, with a key from NEXUS_MFA_KEY (outside the database). The user id
-  is bound in as associated data, so one user's ciphertext cannot be copied onto another user.
-- A code is accepted at most once: the highest accepted time step is stored and must strictly increase.
-- Recovery codes have 100 random bits and are stored as SHA-256 only. One use revokes every session, revokes the
-  TOTP factor (so flagged permissions stop working until a new TOTP is enrolled) and records an event.
+Phone and server share a secret and both compute the code from it and the current time (RFC 6238). Whoever reads that
+secret can make codes forever, so it is stored encrypted with NEXUS_MFA_KEY, which is never in the database.
+Why some permissions need this and others do not: see decision D-03 in docs/SECURITY_DECISIONS.md.
 """
 import base64
 import hashlib
@@ -26,15 +24,15 @@ from nexus_api.identity.sessions import SessionService
 
 STEP_SECONDS = 30
 DIGITS = 6
-WINDOW = 1  # accept one step of clock drift either side
+WINDOW = 1  # phone clocks drift, so the code before and the code after the current one are fine too
 RECOVERY_CODES = 10
 ISSUER = "NEXUS AI"
-RESET_DELAY_HOURS = 24  # D-03: proposed 24 h; the user can cancel during this time
-CONFIRMATION = re.compile(r"^[A-Z0-9_]{4,40}$")  # a ticket or record reference, never free text
+RESET_DELAY_HOURS = 24  # time for the owner of the account to notice a reset they did not ask for
+CONFIRMATION = re.compile(r"^[A-Z0-9_]{4,40}$")  # a ticket number, because free text may not enter the audit log
 
 
-# ---- pure helpers ---------------------------------------------------------------------------------------------
 def totp(secret: bytes, step: int, digits: int = DIGITS, algorithm: str = "sha1") -> str:
+    """The code for one 30-second step. The RFC picks 4 bytes out of the HMAC at a place the HMAC itself names."""
     mac = hmac.new(secret, struct.pack(">Q", step), algorithm).digest()
     offset = mac[-1] & 0x0F
     value = struct.unpack(">I", mac[offset:offset + 4])[0] & 0x7FFFFFFF
@@ -42,6 +40,8 @@ def totp(secret: bytes, step: int, digits: int = DIGITS, algorithm: str = "sha1"
 
 
 def encrypt_secret(key: bytes, user_id: uuid.UUID, secret: bytes) -> bytes:
+    """nonce (12 bytes) + tag (16) + ciphertext. The user id is mixed into the tag, so somebody with write access to
+    the table cannot copy their own secret onto another user's row."""
     nonce = secrets.token_bytes(12)
     cipher = AES.new(key, AES.MODE_GCM, nonce=nonce)
     cipher.update(user_id.bytes)
@@ -81,12 +81,11 @@ def load_key() -> bytes:
     return key
 
 
-# ---- service --------------------------------------------------------------------------------------------------
 class MfaService(SessionService):
     def __init__(self, password: str | None = None, mfa_key: bytes | None = None, clock=time.time, audit_keys=None):
         super().__init__(password, audit_keys)
         self._mfa_key = mfa_key
-        self._clock = clock  # replaceable in tests
+        self._clock = clock  # tests pass a clock they can turn
 
     def _key(self) -> bytes:
         if self._mfa_key is None:
@@ -105,7 +104,10 @@ class MfaService(SessionService):
         c.execute("INSERT INTO identity_events (kind, user_id, notify) VALUES (%s, %s, %s)", (kind, user_id, notify))
 
     def _matching_step(self, c, user_id: uuid.UUID, code: str, status: str) -> int | None:
-        """The time step this code belongs to, if it is right and newer than the last accepted one. Does not consume."""
+        """The time step this code belongs to, or None if it is wrong or not newer than the last accepted one.
+
+        Only a check. The caller must store the step with an UPDATE that repeats `last_used_step < step`: that
+        statement is what stops two requests from using the same code at the same moment."""
         if not isinstance(code, str) or len(code) != DIGITS or not code.isdigit():
             return None
         row = c.execute("SELECT secret_enc, last_used_step FROM mfa_factors WHERE user_id = %s AND status = %s",
@@ -124,23 +126,23 @@ class MfaService(SessionService):
         with self._conn() as c:
             return c.execute("SELECT 1 FROM mfa_factors WHERE user_id = %s AND status = 'ACTIVE'", (user_id,)).fetchone() is not None
 
-    # ---- who is who (portals, D-38) ------------------------------------------------------------------------
+    # Who is who
     def profile(self, info) -> tuple[str, str]:
-        """(own email, own organisation's name) of a signed-in person."""
+        """Email and organisation name of the signed-in person."""
         with self._conn() as c:
             return c.execute("SELECT u.email, t.name FROM users u, tenants t WHERE u.id = %s AND t.id = %s",
                              (info.user_id, info.tenant_id)).fetchone()
 
     def emails_in(self, tenant_id: uuid.UUID, user_ids) -> dict:
-        """user id -> email, for members of THIS tenant only. nexus_auth sees every tenant, so the join on the
-        membership is what keeps another organisation's people out."""
+        """user id -> email, only for members of this tenant. The role nexus_auth can read every tenant, so nothing
+        but the join on memberships keeps other organisations out."""
         with self._conn() as c:
             return dict(c.execute("SELECT u.id, u.email FROM users u JOIN memberships m ON m.user_id = u.id "
                                   "WHERE m.tenant_id = %s AND u.id = ANY(%s)",
                                   (tenant_id, [u for u in user_ids if u])).fetchall())
 
     def list_members(self, actor_session: str) -> list[dict]:
-        """The people of the actor's own organisation, for an Org Admin with MFA."""
+        """The people in the admin's own organisation, at most 500."""
         actor = self.authorize(actor_session, "user.manage")
         with self._conn() as c:
             rows = c.execute(
@@ -152,9 +154,13 @@ class MfaService(SessionService):
         return [{"user_id": r[0], "email": r[1], "role": r[2], "status": r[3], "mfa": r[4], "reset_id": r[5],
                  "reset_effective_at": r[6], "you": r[0] == actor.user_id} for r in rows]
 
-    # ---- enrollment ----------------------------------------------------------------------------------------
+    # Setting up a phone
     def begin_enrollment(self, raw: str) -> tuple[str, str]:
-        """Returns (base32 secret, otpauth URI) to show ONCE as a QR code. Refused while an ACTIVE factor exists."""
+        """A fresh secret as (text to type, link for the QR code). Shown this one time only.
+
+        Asking again replaces a secret that was never confirmed. An active phone is never replaced here, otherwise a
+        stolen password would be enough to swap it. A password session is enough for the very first phone, which is a
+        known weak point (docs/PROJECT_STATUS.md)."""
         info = self._session(raw)
         secret = secrets.token_bytes(20)
         with self._conn() as c:
@@ -172,9 +178,8 @@ class MfaService(SessionService):
         return b32, uri
 
     def confirm_enrollment(self, raw: str, code: str) -> tuple[str, list[str]]:
-        """Activate the pending factor with a first code. Returns (new MFA-verified session, recovery codes shown ONCE).
-
-        Older recovery codes stop working. The session rotates (SESS-01)."""
+        """The first right code proves that the phone has the secret and switches it on. Returns the new session and
+        the recovery codes in clear, which cannot be read again later. Older recovery codes stop working."""
         info = self._session(raw)
         codes = [new_recovery_code() for _ in range(RECOVERY_CODES)]
         with self._conn() as c, c.transaction():
@@ -191,9 +196,12 @@ class MfaService(SessionService):
         self.revoke(raw, "MFA_ENROLLED")
         return self._new_session(info.user_id, info.tenant_id, mfa_verified=True), codes
 
-    # ---- sign-in second step -------------------------------------------------------------------------------
+    # The second step of signing in
     def verify_totp(self, raw: str, code: str) -> str:
-        """Check a TOTP code and return a NEW session that counts as MFA-verified (SESS-01). Each code works once."""
+        """Swap a password-only session for a new one that counts as verified. The old one ends, so a session id that
+        leaked before this step is worth nothing afterwards.
+
+        The new session also forgets a recent reauthenticate(). Where both are needed, do the code first."""
         info = self._session(raw)
         with self._conn() as c, c.transaction():
             step = self._matching_step(c, info.user_id, code, "ACTIVE")
@@ -206,8 +214,8 @@ class MfaService(SessionService):
         return self._new_session(info.user_id, info.tenant_id, mfa_verified=True)
 
     def use_recovery_code(self, raw: str, code: str) -> str:
-        """Single use (MFA-03). Revokes ALL sessions and the TOTP factor, records an event for the user and Org Admins,
-        and returns a new session that is NOT MFA-verified: flagged permissions stay off until a new TOTP is enrolled."""
+        """For a lost phone. The code is spent, the phone is switched off and every session ends. The new session has
+        only the rights that need no phone code, until a new phone is set up."""
         info = self._session(raw)
         if len(normalize_recovery_code(code)) != 20:
             raise IdentityError("MFA_INVALID")
@@ -223,14 +231,14 @@ class MfaService(SessionService):
         self.revoke_all_for_user(info.user_id, "RECOVERY_CODE_USED")
         return self.create_session(info.user_id, info.tenant_id)
 
-    # ---- MFA reset (MFA-05, MFA-08) ------------------------------------------------------------------------
+    # Reset by somebody else, for a user who lost both the phone and the recovery codes
     def _close_factor(self, c, user_id: uuid.UUID) -> None:
         c.execute("UPDATE mfa_factors SET status = 'REVOKED' WHERE user_id = %s", (user_id,))
         c.execute("UPDATE recovery_codes SET used_at = now() WHERE user_id = %s AND used_at IS NULL", (user_id,))
 
     def request_mfa_reset(self, actor_session: str, target_user_id: uuid.UUID) -> uuid.UUID:
-        """Another Org Admin, with password and MFA in the last 5 minutes, starts a reset that takes effect after
-        RESET_DELAY_HOURS. Never for oneself. The user and all Org Admins are notified; the user can cancel."""
+        """Starts a reset that takes effect a day later. The admin must have given password and code just now, and can
+        never do it for themselves: that would turn a hijacked admin session into a way around the phone code."""
         actor = self.authorize(actor_session, "user.manage", fresh=True)
         if actor.user_id == target_user_id:
             raise IdentityError("FORBIDDEN")
@@ -251,7 +259,7 @@ class MfaService(SessionService):
         return row[0]
 
     def cancel_mfa_reset(self, session: str, reset_id: uuid.UUID) -> None:
-        """The user it is for, or an Org Admin with MFA, can cancel while it is pending."""
+        """For the user it is about, or an Org Admin who passed the phone code."""
         info = self._session(session)
         with self._conn() as c, c.transaction():
             row = c.execute("SELECT tenant_id, target_user_id, status FROM mfa_resets WHERE id = %s FOR UPDATE",
@@ -259,7 +267,7 @@ class MfaService(SessionService):
             if row is None or row[0] != info.tenant_id:
                 raise IdentityError("NOT_FOUND")
             if info.user_id != row[1]:
-                self.authorize(session, "user.manage")  # another person: must be an Org Admin with MFA
+                self.authorize(session, "user.manage")
             if row[2] != "PENDING":
                 raise IdentityError("RESET_CLOSED")
             c.execute("UPDATE mfa_resets SET status = 'CANCELLED', closed_by = %s, closed_at = now() WHERE id = %s",
@@ -269,8 +277,7 @@ class MfaService(SessionService):
                         target_id=row[1], payload={"reset": reset_id})
 
     def complete_due_mfa_resets(self) -> int:
-        """Run by the scheduler. Only resets whose delay has passed take effect; the factor and recovery codes are
-        revoked and every session ends, so flagged permissions stay off until a new TOTP is enrolled."""
+        """The scheduler calls this every minute, for all tenants at once. Returns how many resets took effect."""
         with self._conn() as c, c.transaction():
             due = c.execute("UPDATE mfa_resets SET status = 'COMPLETED', closed_at = now() "
                             "WHERE status = 'PENDING' AND effective_at <= now() RETURNING id, tenant_id, target_user_id").fetchall()
@@ -285,19 +292,20 @@ class MfaService(SessionService):
 
     def platform_mfa_reset(self, tenant_id: uuid.UUID, user_id: uuid.UUID, admin_confirmation: str,
                            owner_confirmation: str) -> None:
-        """Command-line procedure for an organisation whose ONLY Org Admin lost MFA (MFA-08). Needs two recorded
-        confirmation references (the admin's and the platform owner's), is audited, and works for nobody else."""
+        """For an organisation whose only Org Admin lost the phone: nobody else there could start the normal reset.
+        It works at once, so it exists only on the command line (tools/platform_mfa_reset.py) and needs two written
+        confirmations, whose references go into the audit log."""
         for ref in (admin_confirmation, owner_confirmation):
             if not isinstance(ref, str) or not CONFIRMATION.match(ref):
                 raise IdentityError("CONFIRMATION_REQUIRED")
         if admin_confirmation == owner_confirmation:
-            raise IdentityError("CONFIRMATION_REQUIRED")  # two parties, two references
+            raise IdentityError("CONFIRMATION_REQUIRED")  # one person signing twice is not two confirmations
         with self._conn() as c, c.transaction():
             admins = [r[0] for r in c.execute(
                 "SELECT m.user_id FROM memberships m JOIN users u ON u.id = m.user_id AND u.status = 'active' "
                 "WHERE m.tenant_id = %s AND m.role = 'ORG_ADMIN'", (tenant_id,))]
             if admins != [user_id]:
-                raise IdentityError("NOT_SOLE_ADMIN")  # with another admin, the normal delayed reset applies
+                raise IdentityError("NOT_SOLE_ADMIN")  # somebody else can start the normal reset
             c.execute("UPDATE mfa_resets SET status = 'CANCELLED', closed_at = now() "
                       "WHERE target_user_id = %s AND status = 'PENDING'", (user_id,))
             self._close_factor(c, user_id)

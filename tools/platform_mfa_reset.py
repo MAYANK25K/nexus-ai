@@ -1,8 +1,11 @@
-"""Platform procedure: reset MFA for an organisation's ONLY Org Admin (MFA-08, decision D-03).
+"""Reset the sign-in code of an organisation's only Org Admin, who lost their phone.
 
-Needs two written confirmations recorded beforehand: one from the admin, one from the platform owner. Give their
-reference codes (capital letters, digits, underscore), never free text. Every use is an audit event.
-    python tools/platform_mfa_reset.py --tenant <uuid> --user <uuid> --admin-confirmation CONF_ADMIN_123 --owner-confirmation CONF_OWNER_456
+With a second admin, use the normal 24-hour reset on the website instead. This one works at once, so ask for two
+written confirmations first, one from the admin and one from the owner of the platform, and pass their reference
+codes (capital letters, digits, underscore). They are kept in the audit log.
+
+    python tools/platform_mfa_reset.py --tenant <uuid> --user <uuid>
+        --admin-confirmation CONF_ADMIN_123 --owner-confirmation CONF_OWNER_456
 """
 import argparse
 import sys

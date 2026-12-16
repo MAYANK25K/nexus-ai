@@ -1,7 +1,9 @@
--- Phase 2, step 6: reauthentication (AUTHZ-02) and MFA reset (MFA-05, MFA-08). Runs as nexus_owner.
+-- When the password was last typed again in this session. Sensitive actions want it to be less than 5 minutes ago.
 ALTER TABLE app.sessions ADD COLUMN IF NOT EXISTS reauth_at timestamptz;
 
--- A reset is never immediate: it takes effect after a delay, and the user can cancel it in the meantime.
+-- An admin resets the sign-in code of somebody who lost the phone. It waits for a day, so the owner of the account can
+-- notice and cancel it. The two checks at the end also hold if the program has a bug: nobody resets themselves, and a
+-- reset always has some delay.
 CREATE TABLE IF NOT EXISTS app.mfa_resets (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id      uuid NOT NULL REFERENCES app.tenants (id),

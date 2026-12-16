@@ -1,8 +1,8 @@
-"""Brute-force protection (AUTH-04): at most 5 failures per 15 minutes per account, per IP address, and per user
-for MFA codes, recovery codes and the old password.
+"""Stops guessing: 5 failures within 15 minutes and the next try is refused, per account, per IP address, and per
+signed-in user for phone codes, recovery codes and passwords.
 
-Checked BEFORE any password or code is verified, so a blocked caller learns nothing more. The account key is the
-normalised email string, whether or not the account exists, so blocking reveals nothing either (AUTH-02).
+Ask retry_after() before checking a password or code, otherwise a blocked caller still learns whether the guess was
+right. Emails without an account are counted too, so being blocked does not prove that an account exists.
 """
 import hashlib
 import math
@@ -15,12 +15,13 @@ KINDS = {"LOGIN_ACCOUNT", "LOGIN_IP", "USER_SECRET", "RESET_IP"}
 
 
 def key_hash(kind: str, value: str) -> str:
+    """Keeps emails and addresses out of the table. Not a real secret: all IPv4 addresses can simply be tried."""
     return hashlib.sha256(f"{kind}:{value}".encode("utf-8")).hexdigest()
 
 
 class RateLimiter(IdentityService):
     def retry_after(self, kind: str, value: str) -> int:
-        """0 if allowed, else the seconds until the oldest failure in the window expires."""
+        """0 if another try is allowed, else the seconds until the oldest failure is forgotten."""
         if kind not in KINDS:
             raise ValueError("unknown rate limit kind")
         with self._conn() as c:

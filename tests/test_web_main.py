@@ -1,5 +1,5 @@
-"""The development entrypoint runs the scheduler against the SAME simulated server object the API uses,
-otherwise the demo would stop at EXECUTING (the worker would restart its own private copy)."""
+"""Starting the website on your own computer. The background jobs must use the same simulated services as the website,
+otherwise an approved restart never becomes visible and the incident stays at EXECUTING."""
 import threading
 
 from nexus_api.scheduler import Job

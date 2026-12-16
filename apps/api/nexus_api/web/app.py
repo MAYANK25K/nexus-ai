@@ -1,8 +1,8 @@
-"""The HTTP API: identity (Phase 2, step 2.4) and the benchmark workflow of the Phase 2b slice (D-29).
+"""Puts the web server together: sign-in and incident routes here, the other routes from their own files.
 
-Every route declares exactly one access policy through `policy(...)`: "public", "authenticated" or a permission from
-identity/permissions.py. tests/test_api_db.py walks every route and checks it against every role (AUTHZ-01), so a route
-added without a policy fails CI. Errors are stable codes, never data. Objects of another tenant answer 404 (AUTHZ-03).
+Every route needs exactly one policy(...), which says who may call it. A new route also has to be added to the list in
+tests/test_api_db.py, and that test then tries it with every role. Something that belongs to another organisation
+answers 404, exactly like something that does not exist.
 """
 import os
 import uuid
@@ -34,6 +34,7 @@ from nexus_api.workflow.service import RunView, WorkflowService
 
 PUBLIC, AUTHENTICATED = "public", "authenticated"
 
+# Error code -> HTTP status. A code that is missing here answers 400.
 STATUS = {
     "SESSION_INVALID": 401, "INVALID_CREDENTIALS": 401,
     "FORBIDDEN": 403, "MFA_REQUIRED": 403, "REAUTH_REQUIRED": 403,
@@ -41,12 +42,12 @@ STATUS = {
     "MFA_ALREADY_ENROLLED": 409, "RESET_PENDING": 409, "RESET_CLOSED": 409,
     "SELF_APPROVAL": 403, "TOOL_NOT_ALLOWED": 403,
     "STATE_CONFLICT": 409, "NO_RECOMMENDATION": 409, "NOT_PENDING": 409, "EXPIRED": 409, "HASH_MISMATCH": 409,
-    # tool limits (TOOL-02): the caller should slow down, or the tool is unavailable for now
+    # a tool is used too often, or does not work at the moment
     "TOOL_RATE_LIMITED": 429, "TOOL_CIRCUIT_OPEN": 503, "TOOL_TIMEOUT": 504,
     "TOOL_FAILED": 502, "TOOL_OUTPUT_INVALID": 502,
-    # run budgets (TOOL-04): the run was stopped on purpose; repeating the same request will not help
+    # the run reached its limit and was stopped on purpose, so sending the same request again will not help
     "BUDGET_ITERATIONS": 422, "BUDGET_TOOL_CALLS": 422, "BUDGET_TOKENS": 422,
-    # the model (D-33): nothing was proposed; the same request can be tried again
+    # the AI model gave no usable answer; nothing was proposed, and trying again is fine
     "MODEL_UNAVAILABLE": 503, "MODEL_OUTPUT_INVALID": 502, "ROUTE_NOT_ALLOWED": 502,
 }
 
@@ -57,7 +58,7 @@ class RateLimited(Exception):
 
 
 def policy(name: str):
-    """A dependency that enforces one access policy and carries its name for the route matrix test."""
+    """Who may call a route: PUBLIC, AUTHENTICATED (any signed-in user) or the name of a permission."""
     def dependency(request: Request):
         if name == PUBLIC:
             return None
@@ -71,7 +72,7 @@ def policy(name: str):
                 raise IdentityError("SESSION_INVALID")
             return info
         return svc.authorize(raw, name)
-    dependency.policy = name
+    dependency.policy = name  # read by the test that compares all routes with the reviewed list
     return dependency
 
 
@@ -81,7 +82,7 @@ class Body(BaseModel):
 
 class LoginIn(Body):
     email: str = Field(max_length=254)
-    password: str = Field(max_length=1024)  # longer than the policy allows, so the policy answers with its own code
+    password: str = Field(max_length=1024)  # more than a password may have, so that passwords.py gives the answer
     tenant_id: uuid.UUID | None = None
 
 
@@ -127,8 +128,8 @@ class DecisionIn(Body):
 
 
 def run_json(view: RunView, full: bool) -> dict:
-    """Ids, codes and states only. The reporter sees the state; incident.read holders also see the findings and the
-    exact action and hash an approver decides on. The incident text is never echoed back."""
+    """What a run looks like to the outside. The person who reported it sees only the state. full=True adds the
+    findings, and the exact action with its hash that an approver decides on."""
     out = {"incident_id": str(view.incident_id), "state": view.state, "incident_status": view.incident_status}
     if not full:
         return out
@@ -150,13 +151,13 @@ def run_json(view: RunView, full: bool) -> dict:
 
 
 def default_workflow(svc: MfaService, server: SimulatedMcpServer) -> WorkflowService:
-    """The slice's wiring: the SIMULATED MCP server behind the real gateway, approvals and execution outbox."""
+    """Only the services at the far end are simulated. Gateway, approvals and execution are the real ones."""
     approvals = ApprovalService(svc)
     return WorkflowService(svc, ToolGateway(default_registry(server)), approvals, ExecutionService(approvals))
 
 
 def _drop_mail(email: str, token: str) -> None:
-    """No mail system yet: the reset link is discarded, never logged. A real sender replaces this."""
+    """There is no mail system yet, so the reset link is thrown away. Do not log it: it would open the account."""
 
 
 def create_app(settings: WebSettings | None = None, svc: MfaService | None = None,
@@ -167,21 +168,21 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     app = FastAPI(title="NEXUS AI", docs_url="/docs" if local else None, redoc_url=None,
                   openapi_url="/openapi.json" if local else None)
     app.state.settings, app.state.mailer = settings, mailer
-    app.state.audit_keys = None  # loaded on first use from NEXUS_AUDIT_KEY
+    app.state.audit_keys = None  # read from the settings on first use
     app.state.svc = svc or MfaService()
     app.state.limiter = limiter or RateLimiter()
-    # SIMULATED services (Phase 2b). Their state lives in this process: an execution worker that should act on them
-    # must share this object (app.state.mcp_server), until Phase 4 brings real integrations.
+    # The simulated services live in the memory of this process. A worker that should restart them has to use this
+    # very object, otherwise it restarts its own copy and the website never sees the service recover.
     app.state.mcp_server = mcp_server or SimulatedMcpServer()
     app.state.workflow = workflow or default_workflow(app.state.svc, app.state.mcp_server)
-    app.state.embedder = embedder or default_embedder()  # versions and searches must use the same embedder
+    app.state.embedder = embedder or default_embedder()  # saving and searching must use the same one to match
     app.add_middleware(SecurityMiddleware, settings=settings)
-    app.add_middleware(RequestLog)  # added last, so it is outermost and also sees refused requests
+    app.add_middleware(RequestLog)  # the last one added runs first, so it also logs what the one above refuses
 
     @app.exception_handler(IdentityError)
     async def identity_error(request, exc):
         code = str(exc)
-        if is_page(request.url.path):  # the HTML screens answer with a page, same status and code
+        if is_page(request.url.path):  # people on the plain pages get a page, not JSON
             return screens.error_page(code, STATUS.get(code, 400))
         return JSONResponse({"code": code}, status_code=STATUS.get(code, 400))
 
@@ -211,7 +212,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         return response
 
     def limited_secret(request: Request, info, action):
-        """Run an MFA, recovery or password check under the per-user limit (AUTH-04)."""
+        """Run a check of a code or password, and count it if it was wrong."""
         key = ("USER_SECRET", str(info.user_id))
         check(key)
         try:
@@ -223,16 +224,16 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         app.state.limiter.clear(*key)
         return result
 
-    # ---- public --------------------------------------------------------------------------------------------
+    # Open to everybody
     @app.get("/health")
     def health(_=Depends(policy(PUBLIC))):
         return {"ok": True}
 
     def sign_in(request: Request, email: str, password: str, tenant_id: uuid.UUID | None) -> dict:
-        """Shared by POST /auth/login and the sign-in page. {"tenants": [...]} when a tenant must be chosen, else
-        {"raw", "tenant", "role", "user_id"} for a NEW session (any previous one is revoked)."""
+        """Used by /auth/login and by the plain sign-in page. Returns {"tenants": [...]} if the person belongs to
+        several and has to choose, else the new session as {"raw", "tenant", "role", "user_id"}."""
         ip, account = ip_of(request), email.strip().lower()
-        check(("LOGIN_IP", ip), ("LOGIN_ACCOUNT", account))  # before any hashing: a blocked caller learns nothing
+        check(("LOGIN_IP", ip), ("LOGIN_ACCOUNT", account))
         svc, limiter = app.state.svc, app.state.limiter
         result = svc.authenticate(email, password)
         tenants = [t for t, _ in result.memberships]
@@ -240,6 +241,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
             limiter.fail("LOGIN_IP", ip)
             limiter.fail("LOGIN_ACCOUNT", account)
             raise IdentityError("INVALID_CREDENTIALS")
+        # The address is not cleared, or somebody with one account of their own could go on guessing other people's.
         limiter.clear("LOGIN_ACCOUNT", account)
         if tenant_id is None and len(tenants) > 1:
             return {"tenants": tenants}
@@ -264,11 +266,11 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     def reset_request(body: ResetRequestIn, request: Request, _=Depends(policy(PUBLIC))):
         key = ("RESET_IP", ip_of(request))
         check(key)
-        app.state.limiter.fail(*key)  # every request counts: this endpoint sends mail
+        app.state.limiter.fail(*key)  # counts even when nothing is wrong, because every request can send a mail
         token = app.state.svc.request_reset(body.email)
         if token:
             app.state.mailer(body.email.strip().lower(), token)
-        return {"ok": True}  # the same answer whether the account exists or not (AUTH-02)
+        return {"ok": True}  # also when there is no such account
 
     @app.post("/auth/password/reset/confirm", status_code=204)
     def reset_confirm(body: ResetConfirmIn, request: Request, _=Depends(policy(PUBLIC))):
@@ -279,12 +281,12 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
             raise IdentityError("TOKEN_INVALID")
         return Response(status_code=204)
 
-    # ---- any signed-in user --------------------------------------------------------------------------------
+    # Any signed-in user
     @app.get("/me")
     def me(request: Request, info=Depends(policy(AUTHENTICATED))):
         email, organisation = app.state.svc.profile(info)
         return {"user_id": str(info.user_id), "tenant_id": str(info.tenant_id), "role": info.role,
-                "email": email, "organisation": organisation, "simulated": True,  # every tool is simulated (Phase 4)
+                "email": email, "organisation": organisation, "simulated": True,  # the website shows a notice for this
                 "mfa_verified": info.mfa_verified_at is not None,
                 "mfa_enrolled": app.state.svc.mfa_enrolled(info.user_id),
                 "csrf_token": csrf_token(settings, request.cookies[SESSION_COOKIE])}
@@ -331,7 +333,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         app.state.svc.cancel_mfa_reset(request.cookies[SESSION_COOKIE], reset_id)
         return Response(status_code=204)
 
-    # ---- permissions ---------------------------------------------------------------------------------------
+    # Needs a permission
     @app.post("/admin/users/{user_id}/mfa-reset", status_code=202)
     def mfa_reset_request(user_id: uuid.UUID, request: Request, _=Depends(policy("user.manage"))):
         reset_id = app.state.svc.request_mfa_reset(request.cookies[SESSION_COOKIE], user_id)
@@ -344,8 +346,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
 
     @app.get("/documents/{doc_id}")
     def get_document(doc_id: uuid.UUID, info=Depends(policy("knowledge.read"))):
-        # Download (RAG-02): the service rechecks the role and the department on THIS request, under forced row
-        # security, and audits the outcome. Another tenant's or department's document is 404 like a missing one.
+        # download() looks up role and department again, so somebody who just left the department gets nothing.
         if app.state.audit_keys is None:
             app.state.audit_keys = AuditKeys.from_env()
         with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:
@@ -358,7 +359,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         return {"id": str(doc.document_id), "title": doc.title, "department_id": str(doc.department_id),
                 "version": doc.version, "sha256": doc.sha256, "content": doc.content, "trust": doc.trust}
 
-    # ---- the benchmark workflow (Phase 2b slice) -----------------------------------------------------------
+    # Incidents, from the report to the decision
     def full_view(info) -> bool:
         return "incident.read" in permissions.ROLE_PERMISSIONS.get(info.role, ())
 
@@ -387,14 +388,14 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     @app.post("/incidents/{incident_id}/decision")
     def decide_incident_action(incident_id: uuid.UUID, body: DecisionIn, request: Request,
                                _=Depends(policy("incident.read"))):
-        # The route lets in only those who may read incidents; the approvals service then requires the decide
-        # permission of the action's environment, fresh MFA for HIGH and CRITICAL, and refuses the requester.
+        # Reading incidents is enough to get in here. The approvals service does the real check, because the needed
+        # permission depends on where the action would run.
         view = app.state.workflow.decide(request.cookies[SESSION_COOKIE], incident_id, body.approve, body.action_hash)
         return run_json(view, True)
 
-    portals.register(app, policy, run_json=run_json, full_view=full_view)  # reads for the React portals (D-38)
-    knowledge_routes.register(app, policy)  # departments, documents, upload, approval, search (Phase 3)
-    screens.register(app, policy, sign_in=sign_in, limited_secret=limited_secret,  # HTML screens (Phase 6, D-34)
+    portals.register(app, policy, run_json=run_json, full_view=full_view)  # what the website reads
+    knowledge_routes.register(app, policy)  # departments, documents, search
+    screens.register(app, policy, sign_in=sign_in, limited_secret=limited_secret,  # plain pages without JavaScript
                      status_of=lambda code: STATUS.get(code, 400))
-    spa.register(app, policy, PUBLIC)  # the built portals under /app/
+    spa.register(app, policy, PUBLIC)  # the files of the website itself
     return app

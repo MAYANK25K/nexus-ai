@@ -1,7 +1,7 @@
-"""Sessions and one-time tokens (AUTH-01, SESS-01, SESS-02, AUTHZ-02 at the service level).
+"""Sessions ("this browser is signed in as that person") and one-time tokens for password reset links.
 
-A session or token is a random 256-bit string given to the caller ONCE. The database keeps only its SHA-256.
-The role is read from memberships on every request, so a role change takes effect at once.
+Both are random 256-bit strings. The caller gets the string, the database only its SHA-256, so a stolen copy of the
+database signs nobody in. A plain hash is enough here: unlike a password, a random string cannot be guessed.
 """
 import hashlib
 import secrets
@@ -16,7 +16,7 @@ from nexus_api.identity.service import FAILED, ROLES, IdentityError, IdentitySer
 SESSION_ABSOLUTE_HOURS = 12
 SESSION_IDLE_MINUTES = 30
 RESET_TOKEN_MINUTES = 30
-FRESH_MINUTES = 5  # sensitive actions need a password AND an MFA check within this window (AUTHZ-02, MFA-06)
+FRESH_MINUTES = 5  # how long "you just proved it is you" lasts, for role changes, resets and risky approvals
 
 
 @dataclass(frozen=True)
@@ -25,10 +25,9 @@ class SessionInfo:
     user_id: uuid.UUID
     tenant_id: uuid.UUID
     role: str
-    # set only if this session passed TOTP AFTER the user's current factor was activated (D-03)
-    mfa_verified_at: datetime | None = None
-    reauth_recent: bool = False  # password re-entered within FRESH_MINUTES
-    mfa_recent: bool = False     # TOTP passed within FRESH_MINUTES, against the current factor
+    mfa_verified_at: datetime | None = None  # only counts for the phone in use today, not for one set up before it
+    reauth_recent: bool = False  # password given again within FRESH_MINUTES
+    mfa_recent: bool = False     # phone code given within FRESH_MINUTES
 
 
 def new_secret() -> str:
@@ -40,13 +39,12 @@ def digest(raw: str) -> str:
 
 
 class SessionService(IdentityService):
-    # ---- sessions -------------------------------------------------------------------------------------------
     def create_session(self, user_id: uuid.UUID, tenant_id: uuid.UUID) -> str:
-        """Always a NEW session (SESS-01: never reuse an id across login). It has NOT passed MFA."""
+        """A session for somebody who gave a password but no phone code yet."""
         return self._new_session(user_id, tenant_id, mfa_verified=False)
 
     def _new_session(self, user_id: uuid.UUID, tenant_id: uuid.UUID, mfa_verified: bool) -> str:
-        """Private: only the MFA code path may create an MFA-verified session."""
+        """mfa_verified=True is for mfa.py only, right after it accepted a code."""
         raw = new_secret()
         with self._conn() as c, c.transaction():
             ok = c.execute("SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id JOIN tenants t ON t.id = m.tenant_id "
@@ -62,7 +60,10 @@ class SessionService(IdentityService):
         return raw
 
     def validate(self, raw: str) -> SessionInfo | None:
-        """None for anything wrong: unknown, revoked, expired, idle, disabled user, suspended tenant, lost membership."""
+        """Who is this? None if the session is unknown, ended or idle, or if the user or tenant was switched off.
+
+        Everything is read fresh on every request, the role too, so a change works at once. Two limits apply: 12 hours
+        in total, and 30 minutes without a request."""
         if not isinstance(raw, str) or not (20 <= len(raw) <= 200):
             return None
         with self._conn() as c:
@@ -86,8 +87,10 @@ class SessionService(IdentityService):
             return SessionInfo(*row)
 
     def authorize(self, raw: str, permission: str, fresh: bool = False) -> SessionInfo:
-        """The single check for a permission. Stable codes: SESSION_INVALID, FORBIDDEN, MFA_REQUIRED (MFA-01, MFA-02),
-        and with fresh=True REAUTH_REQUIRED unless the password and the MFA code were both given in the last 5 minutes."""
+        """The one place that answers "may this session do that?". Raises SESSION_INVALID, FORBIDDEN or MFA_REQUIRED.
+
+        fresh=True is for actions that would hurt most on an unlocked computer: password and phone code must both be
+        less than FRESH_MINUTES old, else REAUTH_REQUIRED."""
         info = self.validate(raw)
         if info is None:
             raise IdentityError("SESSION_INVALID")
@@ -100,7 +103,8 @@ class SessionService(IdentityService):
         return info
 
     def reauthenticate(self, raw: str, password: str) -> None:
-        """Re-enter the password before a sensitive action (AUTHZ-02). Fresh MFA comes from /auth/mfa/verify."""
+        """Type the password again before a sensitive action. Verify the phone code before this, not after: a verified
+        code starts a new session, and that one does not remember the password."""
         info = self.validate(raw)
         if info is None:
             raise IdentityError("SESSION_INVALID")
@@ -135,7 +139,7 @@ class SessionService(IdentityService):
         return len(rows)
 
     def rotate(self, raw: str, reason: str = "ROTATED") -> str:
-        """Revoke this session and hand out a new one for the same user and tenant (SESS-01)."""
+        """Swap this session for a new one. The new one has to pass the phone code again."""
         info = self.validate(raw)
         if info is None:
             raise IdentityError("SESSION_INVALID")
@@ -146,9 +150,8 @@ class SessionService(IdentityService):
         super().disable_user(user_id)
         self.revoke_all_for_user(user_id, "USER_DISABLED")
 
-    # ---- changes that must rotate or revoke ---------------------------------------------------------------
     def change_password(self, raw: str, old_password: str, new_password: str) -> str:
-        """Verify the old password, set the new one, revoke ALL sessions, return a fresh session for the caller."""
+        """Signs the user out everywhere, in case the old password was stolen, and returns a new session for here."""
         info = self.validate(raw)
         if info is None:
             raise IdentityError("SESSION_INVALID")
@@ -163,8 +166,8 @@ class SessionService(IdentityService):
         return self.create_session(info.user_id, info.tenant_id)
 
     def set_role(self, actor_session: str, target_user_id: uuid.UUID, role: str) -> None:
-        """Only an ORG_ADMIN of the same tenant who passed MFA, never on themselves (AUTHZ-02). The target's sessions are revoked (SESS-01)."""
-        actor = self.authorize(actor_session, "role.manage", fresh=True)  # ORG_ADMIN, password and MFA in the last 5 min
+        """Nobody changes their own role, so an organisation never loses its last admin by one careless click."""
+        actor = self.authorize(actor_session, "role.manage", fresh=True)
         if actor.user_id == target_user_id:
             raise IdentityError("FORBIDDEN")
         if role not in ROLES:
@@ -173,23 +176,24 @@ class SessionService(IdentityService):
             changed = c.execute("UPDATE memberships SET role = %s WHERE tenant_id = %s AND user_id = %s",
                                 (role, actor.tenant_id, target_user_id)).rowcount
             if changed != 1:
-                raise IdentityError("NOT_A_MEMBER")  # same code whether the user exists elsewhere or not
+                raise IdentityError("NOT_A_MEMBER")  # says nothing about accounts in other organisations
             self._audit(c, actor.tenant_id, "ROLE_CHANGED", actor_id=actor.user_id, target_type="user",
                         target_id=target_user_id, payload={"role": role})
         self.revoke_all_for_user(target_user_id, "ROLE_CHANGED", actor.tenant_id)
 
-    # ---- one-time tokens (AUTH-01) -------------------------------------------------------------------------
+    # One-time tokens
     def issue_token(self, purpose: str, user_id: uuid.UUID, minutes: int = RESET_TOKEN_MINUTES) -> str:
         raw = new_secret()
         with self._conn() as c, c.transaction():
-            # a new token of the same purpose cancels the older unused ones
+            # Only the newest link works, so an old mail lying around is harmless.
             c.execute("UPDATE auth_tokens SET used_at = now() WHERE user_id = %s AND purpose = %s AND used_at IS NULL", (user_id, purpose))
             c.execute("INSERT INTO auth_tokens (purpose, user_id, token_hash, expires_at) VALUES (%s, %s, %s, now() + make_interval(mins => %s))",
                       (purpose, user_id, digest(raw), minutes))
         return raw
 
     def consume_token(self, purpose: str, raw: str) -> uuid.UUID | None:
-        """Single use: the UPDATE succeeds for exactly one caller even if two arrive together."""
+        """Returns the user id once, then None forever. Check and marking are one UPDATE, so of two simultaneous calls
+        only one can win."""
         if not isinstance(raw, str) or not (20 <= len(raw) <= 200):
             return None
         with self._conn() as c:
@@ -198,7 +202,7 @@ class SessionService(IdentityService):
         return row[0] if row else None
 
     def request_reset(self, email: str) -> str | None:
-        """Returns a token for the mail sender, or None. The HTTP layer must answer identically either way (AUTH-02)."""
+        """The token to mail, or None if there is no such account. The API must not show the difference."""
         try:
             email = normalize_email(email)
         except IdentityError:
@@ -208,7 +212,7 @@ class SessionService(IdentityService):
         return self.issue_token("RESET", row[0]) if row else None
 
     def reset_password(self, raw_token: str, new_password: str) -> bool:
-        passwords.check_policy(new_password)  # checked first, so a weak password does not burn the token
+        passwords.check_policy(new_password)  # first, so a too short password does not use up the link
         user_id = self.consume_token("RESET", raw_token)
         if user_id is None:
             return False

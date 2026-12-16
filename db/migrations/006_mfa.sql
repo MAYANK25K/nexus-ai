@@ -1,6 +1,6 @@
--- Phase 2, step 3: TOTP MFA and recovery codes. Runs as nexus_owner.
--- The TOTP secret is stored ONLY encrypted (AES-GCM, key held outside the database in NEXUS_MFA_KEY).
--- Recovery codes are stored ONLY as SHA-256 of a 100-bit random value.
+-- The phone as second proof (TOTP), and the recovery codes for a lost phone.
+-- The server needs the phone secret itself to compute codes, so it is encrypted and not hashed. The key is the setting
+-- NEXUS_MFA_KEY and never enters the database. Recovery codes are only compared, so a SHA-256 is enough for them.
 ALTER TABLE app.sessions ADD COLUMN IF NOT EXISTS mfa_verified_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS app.mfa_factors (
@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS app.mfa_factors (
     status         text NOT NULL CHECK (status IN ('PENDING', 'ACTIVE', 'REVOKED')),
     created_at     timestamptz NOT NULL DEFAULT now(),
     activated_at   timestamptz,
-    -- highest TOTP time step already accepted: a code is never accepted twice (AUTH-03)
+    -- the 30-second step of the last accepted code; only a newer one is accepted, so no code works twice
     last_used_step bigint NOT NULL DEFAULT 0,
     CHECK (status <> 'ACTIVE' OR activated_at IS NOT NULL)
 );
@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS app.recovery_codes (
 );
 CREATE INDEX IF NOT EXISTS recovery_codes_user_idx ON app.recovery_codes (user_id) WHERE used_at IS NULL;
 
--- Security events waiting for the notification sender and the audit chain (step 2.5). Append-only.
+-- Things the user or the admins should be told about. Nothing sends these messages yet.
 CREATE TABLE IF NOT EXISTS app.identity_events (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     kind       text NOT NULL CHECK (kind IN ('MFA_ENROLLED', 'RECOVERY_CODE_USED')),
@@ -45,6 +45,6 @@ DROP POLICY IF EXISTS auth_all ON app.recovery_codes;
 CREATE POLICY auth_all ON app.recovery_codes TO nexus_auth USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS auth_all ON app.identity_events;
 CREATE POLICY auth_all ON app.identity_events TO nexus_auth USING (true) WITH CHECK (true);
--- No DELETE anywhere; events cannot even be updated.
+-- No DELETE, and events cannot be changed either.
 GRANT SELECT, INSERT, UPDATE ON app.mfa_factors, app.recovery_codes TO nexus_auth;
 GRANT SELECT, INSERT ON app.identity_events TO nexus_auth;
