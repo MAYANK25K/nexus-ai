@@ -35,8 +35,7 @@ class RateLimiter:
 class _Breaker:
     state: str = CLOSED
     failures: int = 0
-    opened_at: float = 0.0
-    probing: bool = False
+    since: float = 0.0  # when it opened, or when the last trial call started
 
 
 class CircuitBreaker:
@@ -60,25 +59,27 @@ class CircuitBreaker:
             b = self._items.setdefault(key, _Breaker())
             if b.state == CLOSED:
                 return True, []
-            if b.state == OPEN and self._clock() - b.opened_at >= cooldown:
-                b.state, b.probing = HALF_OPEN, True
-                return True, [HALF_OPEN]
+            if self._clock() - b.since >= cooldown:
+                # Also from HALF_OPEN: if the program failed during the trial call, nobody ever told us how it ended, and
+                # the tool would stay blocked until a restart.
+                changes = [HALF_OPEN] if b.state == OPEN else []
+                b.state, b.since = HALF_OPEN, self._clock()
+                return True, changes
             return False, []  # still cooling down, or the trial call is on its way
 
     def success(self, key) -> list[str]:
         with self._lock:
             b = self._items.setdefault(key, _Breaker())
             was = b.state
-            b.state, b.failures, b.probing = CLOSED, 0, False
+            b.state, b.failures = CLOSED, 0
             return [CLOSED] if was != CLOSED else []
 
     def failure(self, key, threshold: int) -> list[str]:
         with self._lock:
             b = self._items.setdefault(key, _Breaker())
             b.failures += 1
-            b.probing = False
             if b.state == HALF_OPEN or (b.state == CLOSED and b.failures >= threshold):
-                b.state, b.opened_at = OPEN, self._clock()
+                b.state, b.since = OPEN, self._clock()
                 return [OPEN]
             return []
 

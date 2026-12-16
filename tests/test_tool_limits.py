@@ -217,6 +217,28 @@ def test_only_one_probe_runs_at_a_time():
     assert br.before_call(key, 10) == (False, []), "the second caller is rejected while the probe runs"
 
 
+def test_a_trial_call_that_never_reports_back_does_not_block_the_tool_forever():
+    gw, probe, clock, rec = make(breaker_threshold=1, breaker_cooldown_seconds=30)
+    info, record = session(), rec.record
+    probe.mode = "raise"
+    refused(gw, info, "TOOL_FAILED")
+    clock.t += 30
+    probe.mode = "ok"
+
+    def broken(r):
+        raise RuntimeError("the database is away")
+    rec.record = broken
+    with pytest.raises(RuntimeError):  # the trial call works, but its record cannot be written
+        call(gw, info)
+    rec.record = record
+    clock.t += 29
+    refused(gw, info, "TOOL_CIRCUIT_OPEN")
+    clock.t += 1
+    assert isinstance(call(gw, info), ToolResult)
+    assert gw.breaker_state(info.tenant_id, "demo.read") == lim.CLOSED
+    assert [s for _, _, s in rec.breaker] == [lim.OPEN, lim.HALF_OPEN, lim.CLOSED]
+
+
 def test_breaker_is_per_tenant():
     gw, probe, _, _ = make(breaker_threshold=2)
     a, b = session(), session()
