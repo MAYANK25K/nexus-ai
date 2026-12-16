@@ -446,13 +446,14 @@ def test_seed_demo_is_idempotent_and_the_accounts_work(env):  # noqa: F811
     assert again["tenant_id"] == first["tenant_id"] and again["runbook"]["created"] is False
     assert {k: (a["user_id"], a["role"], a["password"]) for k, a in again["accounts"].items()} == \
         {k: (a["user_id"], a["role"], None) for k, a in first["accounts"].items()}
-    assert {a["role"] for a in again["accounts"].values()} == {"ORG_ADMIN", "EMPLOYEE", "IT_OPERATOR", "MANAGER"}
+    assert {a["role"] for a in again["accounts"].values()} == {"ORG_ADMIN", "EMPLOYEE", "IT_OPERATOR", "MANAGER", "AUDITOR"}
     assert admin_sql("SELECT count(*) FROM app.tenants WHERE name = %s", name).fetchone()[0] == 1
     assert admin_sql("SELECT count(*) FROM app.document_versions WHERE document_id = %s AND status = 'APPROVED'",
                      first["runbook"]["document_id"]).fetchone()[0] == 1
     members = {r[0] for r in admin_sql("SELECT user_id FROM app.department_members WHERE department_id = %s",
                                        first["runbook"]["department_id"]).fetchall()}
-    assert members == {a["user_id"] for a in first["accounts"].values()}
+    # the auditor checks the record; the IT runbooks are not theirs to read
+    assert members == {a["user_id"] for local, a in first["accounts"].items() if local != "auditor"}
     svc = MfaService(mfa_key=secrets.token_bytes(32))
     login = svc.authenticate(f"manager@{domain}", "a long manager passphrase 1")
     assert login.ok and dict(login.memberships)[first["tenant_id"]] == "MANAGER"

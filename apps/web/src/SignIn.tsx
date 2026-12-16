@@ -1,0 +1,149 @@
+import { useState, type FormEvent } from 'react'
+import { ApiError, call, explain } from './api'
+import { QrCode } from './QrCode'
+import type { Me } from './types'
+import { CodeInput, Problem } from './ui'
+
+function useSubmit() {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const run = (work: () => Promise<void>) => async (e?: FormEvent) => {
+    e?.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await work()
+    } catch (err) {
+      setError(explain(err))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return { busy, error, run }
+}
+
+export function SignIn({ me, onDone, onSignOut }: { me: Me | null; onDone: () => Promise<void>; onSignOut: () => void }) {
+  return (
+    <main className="door">
+      <div className="logo"><i aria-hidden="true">N</i>NEXUS</div>
+      <div className="panel">
+        {!me ? <Password onDone={onDone} /> : me.mfa_enrolled ? <Code onDone={onDone} /> : <Enroll onDone={onDone} />}
+        {me && <button type="button" className="link" onClick={onSignOut}>Use another account</button>}
+      </div>
+    </main>
+  )
+}
+
+function Password({ onDone }: { onDone: () => Promise<void> }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [tenants, setTenants] = useState<string[]>([])
+  const [tenant, setTenant] = useState('')
+  const { busy, error, run } = useSubmit()
+  const submit = run(async () => {
+    try {
+      await call('POST', '/auth/login', { email, password, ...(tenant ? { tenant_id: tenant } : {}) })
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'TENANT_REQUIRED') {
+        const found = e.extra.tenants as string[]
+        setTenants(found)
+        setTenant(found[0] ?? '')
+        return
+      }
+      throw e
+    }
+    await onDone()
+  })
+  return (
+    <form onSubmit={submit}>
+      <h1>Sign in</h1>
+      <label className="lb" htmlFor="email">Work email</label>
+      <input id="email" className="field" type="email" autoComplete="username" required maxLength={254} autoFocus
+        value={email} onChange={(e) => setEmail(e.target.value)} aria-describedby="signin-error" />
+      <label className="lb" htmlFor="password">Password</label>
+      <input id="password" className="field" type="password" autoComplete="current-password" required maxLength={1024}
+        value={password} onChange={(e) => setPassword(e.target.value)} aria-describedby="signin-error" />
+      {tenants.length > 0 && <>
+        <label className="lb" htmlFor="tenant">You belong to more than one organisation. Choose one.</label>
+        <select id="tenant" className="field" value={tenant} onChange={(e) => setTenant(e.target.value)}>
+          {tenants.map((t) => <option key={t}>{t}</option>)}
+        </select>
+      </>}
+      <Problem text={error} id="signin-error" />
+      <button className="btn pri" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
+    </form>
+  )
+}
+
+function Code({ onDone }: { onDone: () => Promise<void> }) {
+  const [code, setCode] = useState('')
+  const { busy, error, run } = useSubmit()
+  const submit = run(async () => {
+    try {
+      await call('POST', '/auth/mfa/verify', { code })
+    } catch (e) {
+      setCode('')
+      throw e
+    }
+    await onDone()
+  })
+  return (
+    <form onSubmit={submit}>
+      <h1>Your sign-in code</h1>
+      <p className="sub">Open your authenticator app and type the 6 digits for NEXUS.</p>
+      <CodeInput label="Code" value={code} onChange={setCode} describedBy="code-error" autoFocus />
+      <Problem text={error} id="code-error" />
+      <button className="btn pri" disabled={busy || code.length !== 6}>Continue</button>
+    </form>
+  )
+}
+
+function Enroll({ onDone }: { onDone: () => Promise<void> }) {
+  const [setup, setSetup] = useState<{ secret: string; otpauth_uri: string } | null>(null)
+  const [code, setCode] = useState('')
+  const [recovery, setRecovery] = useState<string[]>([])
+  const [kept, setKept] = useState(false)
+  const { busy, error, run } = useSubmit()
+  const begin = run(async () => setSetup(await call('POST', '/auth/mfa/enroll/begin')))
+  const confirm = run(async () => {
+    const r = await call<{ recovery_codes: string[] }>('POST', '/auth/mfa/enroll/confirm', { code })
+    setRecovery(r.recovery_codes)
+  })
+  if (recovery.length) {
+    return (
+      <div>
+        <h1>Keep these recovery codes</h1>
+        <p className="sub">If you lose your phone, each one signs you in once. They are shown only now.</p>
+        <ul className="recovery mono">{recovery.map((c) => <li key={c}>{c}</li>)}</ul>
+        <label className="chk"><input type="checkbox" checked={kept} onChange={(e) => setKept(e.target.checked)} />
+          I have saved them somewhere safe</label>
+        <button type="button" className="btn pri gap" disabled={!kept} onClick={() => void onDone()}>Open NEXUS</button>
+      </div>
+    )
+  }
+  if (!setup) {
+    return (
+      <div>
+        <h1>Set up your sign-in code</h1>
+        <p className="sub">Your role can read or change important things, so a password alone is not enough. You need a
+          free authenticator app on your phone, for example Google Authenticator or Aegis.</p>
+        <Problem text={error} />
+        <button type="button" className="btn pri" disabled={busy} onClick={() => void begin()}>Start</button>
+      </div>
+    )
+  }
+  return (
+    <form onSubmit={confirm}>
+      <h1>Scan this with the app</h1>
+      <QrCode text={setup.otpauth_uri} />
+      <details><summary>I cannot scan it</summary>
+        <p className="sub">Type this key into the app and choose “time-based”.</p>
+        <p className="mono key">{setup.secret.match(/.{1,4}/g)?.join(' ')}</p>
+      </details>
+      <CodeInput label="Then type the 6 digits it shows" value={code} onChange={setCode} describedBy="enroll-error" />
+      <Problem text={error} id="enroll-error" />
+      <button className="btn pri" disabled={busy || code.length !== 6}>Confirm</button>
+    </form>
+  )
+}

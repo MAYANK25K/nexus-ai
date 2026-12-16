@@ -3,6 +3,7 @@
 These are the first small versions of OPS-04 in docs/SECURITY_TEST_PLAN.md.
 They read files only, so they run anywhere with no database and no network.
 """
+import json
 import re
 from pathlib import Path
 
@@ -71,3 +72,28 @@ def test_unpatched_orjson_stays_out_of_the_lock():
     # meteorjson fork; if orjson comes back through a new dependency, review D-22 before accepting it.
     for name in LOCKS:
         assert not re.search(r"^orjson==", (ROOT / name).read_text(encoding="utf-8"), re.M), f"{name}: orjson is back"
+
+
+def test_web_packages_are_exact_hashed_and_run_no_install_scripts():
+    web = ROOT / "apps" / "web"
+    package = json.loads((web / "package.json").read_text(encoding="utf-8"))
+    for name, version in {**package["dependencies"], **package["devDependencies"]}.items():
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version), f"{name} is not pinned to one version: {version}"
+    locked = json.loads((web / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    assert len(locked) > 20
+    for path, entry in locked.items():
+        if path:
+            assert entry["resolved"].startswith("https://registry.npmjs.org/"), path
+            assert entry["integrity"].startswith("sha512-"), path
+    assert "ignore-scripts=true" in (web / ".npmrc").read_text(encoding="utf-8").splitlines()
+
+
+def test_the_portals_never_turn_text_into_html_or_keep_secrets_in_the_browser():
+    """WEB-02. The browser policy blocks these too; this keeps them out of the code."""
+    files = [p for p in (ROOT / "apps" / "web" / "src").rglob("*.ts*") if ".test." not in p.name]
+    assert len(files) > 10
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for bad in ("dangerouslySetInnerHTML", "innerHTML", "eval(", "new Function", "localStorage", "sessionStorage",
+                    "document.cookie", "http://", "https://"):
+            assert bad not in text, f"{bad} in {path.name}"

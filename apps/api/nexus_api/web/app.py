@@ -26,7 +26,7 @@ from nexus_api.knowledge.retrieval import Embedder, HashEmbedder, default_embedd
 from nexus_api.tools.gateway import ToolGateway
 from nexus_api.tools.simulated_mcp import SimulatedMcpServer, default_registry
 from nexus_api.web import knowledge as knowledge_routes
-from nexus_api.web import screens
+from nexus_api.web import portals, screens, spa
 from nexus_api.web.security import (
     SESSION_COOKIE, RequestLog, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, is_page, set_session_cookie,
 )
@@ -282,7 +282,9 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     # ---- any signed-in user --------------------------------------------------------------------------------
     @app.get("/me")
     def me(request: Request, info=Depends(policy(AUTHENTICATED))):
+        email, organisation = app.state.svc.profile(info)
         return {"user_id": str(info.user_id), "tenant_id": str(info.tenant_id), "role": info.role,
+                "email": email, "organisation": organisation, "simulated": True,  # every tool is simulated (Phase 4)
                 "mfa_verified": info.mfa_verified_at is not None,
                 "mfa_enrolled": app.state.svc.mfa_enrolled(info.user_id),
                 "csrf_token": csrf_token(settings, request.cookies[SESSION_COOKIE])}
@@ -390,7 +392,9 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         view = app.state.workflow.decide(request.cookies[SESSION_COOKIE], incident_id, body.approve, body.action_hash)
         return run_json(view, True)
 
+    portals.register(app, policy, run_json=run_json, full_view=full_view)  # reads for the React portals (D-38)
     knowledge_routes.register(app, policy)  # departments, documents, upload, approval, search (Phase 3)
     screens.register(app, policy, sign_in=sign_in, limited_secret=limited_secret,  # HTML screens (Phase 6, D-34)
                      status_of=lambda code: STATUS.get(code, 400))
+    spa.register(app, policy, PUBLIC)  # the built portals under /app/
     return app

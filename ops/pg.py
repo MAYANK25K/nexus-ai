@@ -2,7 +2,7 @@
 import os
 import shutil
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from db.conn import load_env
@@ -17,7 +17,7 @@ class PgSettings:
     host: str
     port: str
     user: str
-    password: str
+    password: str = field(repr=False)  # a traceback prints the settings; the secret stays out of it
     database: str
 
     @classmethod

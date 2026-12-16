@@ -3,6 +3,8 @@ import os
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
 
@@ -60,3 +62,19 @@ def test_the_demo_never_uses_the_development_database(tmp_path, monkeypatch):
     demo.load()
     assert os.environ["POSTGRES_PORT"] == "5434" and os.environ["COMPOSE_PROJECT_NAME"] == "nexus-demo"
     assert os.environ["NEXUS_AUDIT_ANCHOR_DIR"].endswith("/anchors/demo")
+
+
+def test_setup_goes_on_without_node_and_stops_on_a_failed_build(monkeypatch):
+    monkeypatch.setattr(demo.shutil, "which", lambda name: None)
+    assert demo.build_portals() is False
+    calls = []
+
+    class Done:
+        returncode = 0
+    monkeypatch.setattr(demo.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(demo.subprocess, "run", lambda argv, **kw: calls.append(argv[1:]) or Done)
+    assert demo.build_portals() is True
+    assert calls == [["ci", "--no-audit"], ["run", "build"]], "locked packages, never a plain install"
+    Done.returncode = 1
+    with pytest.raises(SystemExit):
+        demo.build_portals()

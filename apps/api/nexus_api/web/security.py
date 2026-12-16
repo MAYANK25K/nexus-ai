@@ -12,7 +12,7 @@ import os
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import parse_qs
 
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -52,6 +52,16 @@ PAGE_CSP = ("default-src 'none'; style-src 'self'; form-action 'self'; frame-anc
             "base-uri 'none'")
 PAGE_HEADERS = {**SECURITY_HEADERS, "Content-Security-Policy": PAGE_CSP, "Referrer-Policy": "same-origin"}
 
+# The React portals (D-38): scripts, styles and fonts from our own files only, requests to this origin only. No inline
+# script, no eval, no other site, and the browser refuses to turn a string into HTML or script (trusted types).
+PORTAL_PREFIX = "/app/"
+PORTAL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; "
+              "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; "
+              "require-trusted-types-for 'script'; trusted-types 'none'")
+PORTAL_HEADERS = {**SECURITY_HEADERS, "Content-Security-Policy": PORTAL_CSP}
+# The build puts a hash of the content in these names, so a browser may keep them. Everything else is never stored.
+ASSET_HEADERS = {**PORTAL_HEADERS, "Cache-Control": "public, max-age=31536000, immutable"}
+
 
 def is_page(path: str) -> bool:
     return path.startswith(PAGE_PREFIX) or path == PAGE_PREFIX.rstrip("/")
@@ -66,10 +76,18 @@ def form_value(body: bytes, name: str) -> str:
     return values.get(name, [""])[0]
 
 
+def headers_for(path: str, status: int) -> dict:
+    if is_page(path):
+        return PAGE_HEADERS
+    if path.startswith(PORTAL_PREFIX):
+        return ASSET_HEADERS if path.startswith(PORTAL_PREFIX + "assets/") and status == 200 else PORTAL_HEADERS
+    return SECURITY_HEADERS
+
+
 @dataclass(frozen=True)
 class WebSettings:
     origin: str          # the one web origin allowed to send unsafe requests, e.g. https://nexus.example.com
-    csrf_key: bytes      # 32 bytes, outside the database
+    csrf_key: bytes = field(repr=False)      # 32 bytes, outside the database
     environment: str = "local"
 
     @classmethod
@@ -130,7 +148,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
             response = await call_next(request)
         else:
             response = JSONResponse({"code": "CSRF_FAILED"}, status_code=403)
-        for name, value in (PAGE_HEADERS if page else SECURITY_HEADERS).items():
+        for name, value in headers_for(request.url.path, response.status_code).items():
             response.headers[name] = value
         return response
 

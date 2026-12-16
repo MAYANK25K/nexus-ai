@@ -1,9 +1,9 @@
 """Run the demo on your own computer. Needs Docker Desktop running.
 
     python tools/demo.py setup     prepare .env, start the database, create the tables and the demo accounts
-    python tools/demo.py start     run the website at http://127.0.0.1:8000/ui/login  (Ctrl+C stops it)
+    python tools/demo.py start     run the website at http://127.0.0.1:8000/  (Ctrl+C stops it)
     python tools/demo.py verify    check the audit chain and compare it with a signed copy kept outside the database
-    python tools/demo.py passwords give the four demo accounts new passwords and print them
+    python tools/demo.py passwords give the five demo accounts new passwords and print them
     python tools/demo.py stop      stop the demo database (its data is kept)
 
 `setup` is safe to run again. In .env it only fills settings that are missing or empty; it never changes a value you
@@ -15,6 +15,7 @@ development or test database. Set NEXUS_DEMO_PORT to use another port.
 """
 import os
 import secrets
+import shutil
 import shutil
 import subprocess  # nosec B404
 import sys
@@ -77,6 +78,21 @@ def load() -> None:
     load_env(ENV_FILE)
 
 
+def trust_list() -> Path:
+    return Path(os.environ[SIGNING_KEY]).parent / "anchor_trust_list.json"
+
+
+def build_portals() -> bool:
+    """Install the locked packages and build apps/web. False when Node.js is missing: the plain pages still work."""
+    npm = shutil.which("npm")
+    if npm is None:
+        return False
+    for argv in (("ci", "--no-audit"), ("run", "build")):
+        if subprocess.run([npm, *argv], cwd=ROOT / "apps" / "web", check=False).returncode != 0:  # nosec B603
+            raise SystemExit("the portals could not be built; see the message above")
+    return True
+
+
 def compose(*argv: str) -> None:
     run("docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra" / "docker-compose.yml"), *argv)
 
@@ -97,18 +113,22 @@ def setup() -> None:
     if shutil.which("docker") is None:
         raise SystemExit("Docker is not installed or not on PATH. Install and start Docker Desktop first.")
     filled = fill_env()
-    print(f"[1/5] .env ready ({len(filled)} settings filled in)")
+    print(f"[1/6] .env ready ({len(filled)} settings filled in)")
     load()
     for name, folder in FOLDERS.items():
         Path(os.environ.get(name) or ROOT / folder).mkdir(parents=True, exist_ok=True)
     make_signing_key()
-    print("[2/5] folders and anchor signing key ready")
+    print("[2/6] folders and anchor signing key ready")
     compose("up", "-d", "--wait", "db")
-    print("[3/5] database is running")
+    print("[3/6] database is running")
     run(sys.executable, "-m", "db.setup")
-    print("[4/5] tables and roles ready")
+    print("[4/6] tables and roles ready")
     run(sys.executable, str(ROOT / "tools" / "seed_demo.py"))
-    print("[5/5] demo accounts ready. Now run:  python tools/demo.py start")
+    print("[5/6] demo accounts ready")
+    print("[6/6] website built" if build_portals() else
+          "[6/6] Node.js was not found, so only the plain pages at /ui/login will work. Install Node.js 22 or newer "
+          "and run setup again for the full website")
+    print("Now run:  python tools/demo.py start")
     print("Lost the passwords? python tools/demo.py passwords")
 
 
@@ -123,8 +143,9 @@ def make_signing_key() -> None:
 def start() -> None:
     load()
     os.environ["NEXUS_WEB_ORIGIN"] = WEB_ORIGIN  # the browser must use exactly this address
+    os.environ["NEXUS_AUDIT_TRUST_LIST"] = str(trust_list())  # the key made by setup
     from nexus_api.web.__main__ import main as web_main
-    print(f"Open {WEB_ORIGIN}/ui/login   (Ctrl+C to stop)")
+    print(f"Open {WEB_ORIGIN}/   (Ctrl+C to stop)")
     web_main([])
 
 
@@ -132,9 +153,8 @@ def verify() -> None:
     load()
     run(sys.executable, str(ROOT / "tools" / "verify_audit_chain.py"))
     run(sys.executable, str(ROOT / "tools" / "write_audit_anchor.py"))
-    trust = Path(os.environ[SIGNING_KEY]).parent / "anchor_trust_list.json"
     run(sys.executable, str(ROOT / "tools" / "verify_audit_anchors.py"), "--anchors",
-        os.environ["NEXUS_AUDIT_ANCHOR_DIR"], "--trust-list", str(trust))
+        os.environ["NEXUS_AUDIT_ANCHOR_DIR"], "--trust-list", str(trust_list()))
 
 
 def passwords() -> None:

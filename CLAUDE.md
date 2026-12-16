@@ -50,8 +50,9 @@ Worktrees live outside the repo (`../nexus-ai-<slug>`, branch `feat/<slug>`), ea
 - Phase 2b (vertical slice) is DONE and tagged `v0.3.0`: tool gateway (#22), approvals (#25), anchor writer (#23), execution worker (#28), knowledge retrieval (#29), scheduler (#31), end-to-end slice (#32), demo process (#33). Review: docs/PHASE_2B_REVIEW.md.
 - MVP demo release `v1.0.0-mvp` (16 Dec 2026), not independently reviewed: Phases 3 to 8 MVP parts, PRs #35 to #43.
 - Demo: `python tools/demo.py setup`, then `python tools/demo.py start` (README.md).
+- React portals (D-38) in `apps/web`: `npm ci`, `npm test`, `npm run build` there; the API serves `dist` at `/app/`. CI job `web`.
 - Parallel work: agents build in separate git worktrees, each with its own database (`POSTGRES_DB=nexus_wt_*`) and a reserved migration number; only the coordinator merges, one PR at a time.
 - Known weaknesses to fix later: backups are a local folder (decision D-13 open); TOTP enrollment needs only a password session (decide a stronger rule before real users); meteorjson maintenance ends 31 May 2027 (D-22).
 
 ## Next task
-After the MVP, about one PR per phase (owner prefers few PRs): knowledge quality, agents with a real model and evaluation, emergency approval, the React or Next.js frontend, admin and auditor screens with independent storage (D-13), then hardening and `v1.0.0`. Open release lines: docs/release/CHECKLIST.md.
+After the MVP, about one PR per phase (owner prefers few PRs): knowledge quality, agents with a real model and evaluation, emergency approval, audit export with independent storage (D-13), then hardening and `v1.0.0`. Open release lines: docs/release/CHECKLIST.md.
