@@ -1,18 +1,19 @@
-# Starts the NEXUS database with one command:  docker compose --env-file .env -f infra/docker-compose.yml up -d
+# The NEXUS database. Start it with:  docker compose --env-file .env -f infra/docker-compose.yml up -d
 name: nexus
 
 services:
   db:
-    # PostgreSQL 16 with the pgvector extension (for document search in Phase 3).
-    # Pinned by digest so the image cannot change underneath us. Refreshed monthly (docs/OPERATIONAL_SECURITY.md).
+    # PostgreSQL 16 with the pgvector add-on, which the document search needs.
+    # The digest pins one exact build, so the image cannot change underneath us. When you change it, change it in
+    # .github/workflows/ci.yml too; a test fails if the two differ. Dependabot proposes new digests.
     image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
     environment:
       POSTGRES_USER: nexus_admin
-      # No default on purpose: Compose stops with a clear message if .env has no password.
+      # No default password on purpose: Compose stops with a clear message if .env has none.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in your .env file}
       POSTGRES_DB: nexus
     ports:
-      # 127.0.0.1 means "only this computer". Without it, other devices on your Wi-Fi could reach the database.
+      # 127.0.0.1 means only this computer. Without it, other devices on your Wi-Fi could reach the database.
       - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - nexus_pgdata:/var/lib/postgresql/data

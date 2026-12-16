@@ -3,9 +3,10 @@
 Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## Rules
+- This is the plan. Which tests exist and pass is in PROJECT_STATUS.md; some ids below have no test yet and are listed there.
 - Security tests start in the phase that builds the feature and stay in the regression suite.
 - Controls are proven deterministically. A model refusing once is not evidence.
-- Isolation and approval tests run against real PostgreSQL and Redis.
+- Isolation and approval tests run against real PostgreSQL. (Redis was in the first draft; the job queue is a PostgreSQL table, D-18.)
 - Every threat in SECURITY_THREAT_MODEL.md lists at least one test here, and every test below belongs to a threat. The check runs in CI (TRACE-01).
 - A control counts as implemented only when its tests pass in CI and the run is linked from PROJECT_STATUS.md. Until then it is planned.
 
@@ -190,8 +191,8 @@ pip-audit does not always give a severity, so each finding is triaged; untriaged
 | Restore test (OPS-02) | Release process, at least every release and quarterly | Recorded timings and results |
 | Secret rotation drill (OPS-03) | Release process, one secret per release in rotation, all before first customer | Drill record |
 | Risk register review | Release process | Register diff |
-| Backup contact named | Release process, required before any real customer | Name in INCIDENT_RESPONSE.md |
+| Backup contact named | Release process, required before any real customer | Name in OWNERS.md |
 
 The release checklist is `docs/release/CHECKLIST.md`. A gate that cannot run in CI is a checklist line with a named evidence file. A line with no evidence blocks the release.
 
-A critical or high finding can ship only with an entry in `docs/risk-register/`: owner, assessment, compensating control, expiry date and explicit acceptance. Suppressions need the same entry. Findings are never hidden to turn the pipeline green.
+A critical or high finding can ship only with an entry in `docs/risk-register/` (this folder does not exist yet): owner, assessment, compensating control, expiry date and explicit acceptance. Suppressions need the same entry. Findings are never hidden to turn the pipeline green.

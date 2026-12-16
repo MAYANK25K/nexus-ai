@@ -1,12 +1,12 @@
-"""Traceability check (TRACE-01).
+"""Checks that the security documents agree with each other (test TRACE-01).
 
-Plain rules, easy to read:
   1. Every threat in SECURITY_THREAT_MODEL.md lists at least one test.
   2. Every test a threat lists exists in SECURITY_TEST_PLAN.md.
-  3. Every test in the plan belongs to at least one threat (TRACE-* is exempt).
-  4. Every test prefix (AUTH, RLS, ...) has a place to run in the plan.
-  5. Every document starts with a Status line.
-Run:  python tools/check_traceability.py docs
+  3. Every test in the plan belongs to at least one threat (the TRACE tests are the exception).
+  4. Every test prefix (AUTH, RLS, ...) has a place where it runs in the plan.
+  5. Every document has a Status line on line 3.
+
+Run it with:  python tools/check_traceability.py docs
 """
 import re
 import sys

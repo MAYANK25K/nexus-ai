@@ -81,6 +81,6 @@ More agents, roles or integrations, a monitoring dashboard product, a workflow b
 |---|---|
 | D-13: independent backup and anchor storage | Phase 7 |
 | D-14: LangSmith staging region | Before the account is created |
-| D-20: UI direction (on hold) | Phase 6; plain forms are enough before it |
+| D-20: UI direction | Decided; the five portals are built (PROJECT_STATUS.md) |
 | Docker Desktop runs on your laptop; keep Ollama as default | Phase 1, step 1 |
 | NEXUS AI is a widely used name | Before anything public |
