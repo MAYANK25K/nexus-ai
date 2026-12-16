@@ -341,8 +341,10 @@ def test_llm_setting_defaults_to_the_fake_and_ollama_needs_both_settings(monkeyp
     for url in ("file:///etc/passwd", "ftp://x", "http://", "http://h/?q=1"):
         with pytest.raises(ValueError):
             OllamaChat(url, "llama3")
-    with pytest.raises(ValueError):
-        OllamaChat("http://127.0.0.1:1", "llama3 --evil")
+    assert OllamaChat("http://127.0.0.1:1", "llama3.1:8b-instruct-q4_K_M").model == "llama3.1:8b-instruct-q4_K_M"
+    for model in ("llama3 --evil", "-llama3", "llama3\nx", ""):
+        with pytest.raises(ValueError):
+            OllamaChat("http://127.0.0.1:1", model)
 
 
 class _Ollama(BaseHTTPRequestHandler):

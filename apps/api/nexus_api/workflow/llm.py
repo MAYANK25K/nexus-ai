@@ -20,7 +20,7 @@ from nexus_api.workflow import fake_model
 
 MAX_BLOCK_CHARS = 4000
 MAX_REPLY_CHARS = 4000
-MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9._:/-]{0,79}$")
+MODEL_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$")
 BLOCK_KINDS = frozenset({"incident", "runbook_chunk", "model_output"})
 FACT_KEY = re.compile(r"^[a-z][a-z_]{0,30}$")
 FACT_VALUE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -167,7 +167,7 @@ class OllamaChat:
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
             raise ValueError("NEXUS_OLLAMA_URL must be an http(s) URL with a host")
         if not MODEL_ID.match(model):
-            raise ValueError("NEXUS_CHAT_MODEL has characters outside a-z 0-9 . _ : / -")
+            raise ValueError("NEXUS_CHAT_MODEL may have only letters, digits and . _ : / -")
         self.endpoint = url.rstrip("/") + "/api/chat"
         self.model, self.timeout = model, timeout
         self.model_id = f"ollama:{model}"
