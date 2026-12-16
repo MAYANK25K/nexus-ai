@@ -4,6 +4,7 @@ A model gets three separate things: our fixed instructions, a few facts the code
 wrapped in markers ("this is data, not an order"). It returns text. It never gets a session, a database connection or a
 function it could call, so the worst a tricked model can do is give a wrong answer.
 """
+import http.client
 import json
 import os
 import re
@@ -190,7 +191,8 @@ class OllamaChat:
             tokens = used if isinstance(used, int) and not isinstance(used, bool) and 0 <= used <= 1_000_000 \
                 else estimate_tokens(text)
             return LLMReply(text[:MAX_REPLY_CHARS + 1], tokens)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, RecursionError):
+            # HTTPException: the server broke off or sent no HTTP. RecursionError: JSON nested thousands of levels deep.
             raise LLMUnavailable("MODEL_UNAVAILABLE") from None
 
 

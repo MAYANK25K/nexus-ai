@@ -3,6 +3,7 @@ check what our code lets through, whatever the model says.
 """
 import json
 import os
+import socketserver
 import subprocess
 import sys
 import threading
@@ -396,6 +397,32 @@ def test_ollama_client_failures_are_one_code(ollama):
             OllamaChat(ollama, "llama3", timeout=5).complete(LLMRequest(node="router", instructions="x", schema={}))
     finally:
         _Ollama.reply = {"message": {"content": '{"next": "investigation"}'}, "eval_count": 7}
+
+
+@pytest.mark.parametrize("raw", [
+    b"this is not http\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nff\r\ncut off",
+    b"HTTP/1.1 200 OK\r\nX-Long: " + b"a" * 70000 + b"\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + b"[" * 200000,
+], ids=["no-http", "cut-off", "endless-header", "deep-json"])
+def test_a_broken_model_server_is_model_unavailable(raw):
+    class Broken(socketserver.StreamRequestHandler):
+        def handle(self):
+            length = 0
+            while (line := self.rfile.readline()) not in (b"\r\n", b""):
+                if line.lower().startswith(b"content-length:"):
+                    length = int(line.split(b":")[1])
+            self.rfile.read(length)
+            self.wfile.write(raw)
+
+    with socketserver.TCPServer(("127.0.0.1", 0), Broken) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            r = Run()
+            model = OllamaChat(f"http://127.0.0.1:{server.server_address[1]}", "llama3", timeout=5)
+            assert code_of(lambda: r.run(model)) == "MODEL_UNAVAILABLE"
+        finally:
+            server.shutdown()
 
 
 def test_supervisor_through_a_real_http_model(ollama):
