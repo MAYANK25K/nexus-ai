@@ -14,7 +14,6 @@ from nexus_api.workflow import fake_model
 
 RESTART_ACTION = "service.restart"
 OK = "OK"
-REJECT_CODES = frozenset({"SERVICE_HEALTHY", "NO_EVIDENCE", "EVIDENCE_NOT_IN_RUN", "EVIDENCE_NOT_SUPPORTING"})
 
 
 class ProposalDraft(StrictModel):

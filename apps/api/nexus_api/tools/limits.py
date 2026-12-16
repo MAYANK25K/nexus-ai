@@ -60,8 +60,8 @@ class CircuitBreaker:
             if b.state == CLOSED:
                 return True, []
             if self._clock() - b.since >= cooldown:
-                # Also from HALF_OPEN: if the program failed during the trial call, nobody ever told us how it ended, and
-                # the tool would stay blocked until a restart.
+                # Also from HALF_OPEN: if something failed during the trial call, we never heard how it ended, and the
+                # tool would stay blocked until a restart.
                 changes = [HALF_OPEN] if b.state == OPEN else []
                 b.state, b.since = HALF_OPEN, self._clock()
                 return True, changes

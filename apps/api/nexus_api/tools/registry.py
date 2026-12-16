@@ -126,9 +126,6 @@ class ToolRegistry:
     def get(self, name) -> Tool | None:
         return self._tools.get(name) if isinstance(name, str) else None
 
-    def names(self) -> frozenset[str]:
-        return frozenset(self._tools)
-
 
 def freeze_allowlists(mapping: Mapping[str, object]) -> Mapping[str, frozenset[str]]:
     for agent in mapping:

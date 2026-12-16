@@ -273,9 +273,8 @@ class WorkflowService:
                                   (route, run_id), route=route):
                     raise WorkflowError("STATE_CONFLICT")
 
-        ctx = RunContext(run_id=run_id, service=service if isinstance(service, str) else "",
-                         environment=environment if isinstance(environment, str) else "",
-                         incident_title=row[5], incident_text=row[6], budget=budget, call_status=call_status,
+        ctx = RunContext(run_id=run_id, incident_title=row[5], incident_text=row[6], budget=budget,
+                         call_status=call_status,
                          search=lambda query: self._search(info, query), on_routed=routed,
                          start=ROUTER if first_state == "REPORTED" else INVESTIGATION)
         state = lambda: "ROUTED" if first_state == "ROUTED" or ctx.route else "REPORTED"  # noqa: E731

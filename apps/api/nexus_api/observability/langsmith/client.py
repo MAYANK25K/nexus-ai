@@ -18,7 +18,7 @@ from nexus_api.observability.langsmith.config import LangSmithSettings, TenantPo
 from nexus_api.observability.langsmith.gate import tracing_allowed
 from nexus_api.observability.langsmith.metadata import tenant_pseudonym
 from nexus_api.observability.langsmith.projection import (
-    CODE, ERROR_PLACEHOLDER, NAME, ProjectionError, check_backstop, project, project_metadata, safe_hook,
+    CODE, ERROR_PLACEHOLDER, NAME, check_backstop, project, project_metadata, safe_hook,
 )
 
 # Only these fields of a run may be sent. The SDK also adds others, for example "serialized", which can hold a model's

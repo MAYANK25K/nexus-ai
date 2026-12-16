@@ -46,8 +46,7 @@ class Run:
             self.status_calls += 1
             return ToolResult("service.status", status, uuid.uuid4())
 
-        self.ctx = sv.RunContext(run_id=uuid.uuid4(), service="payments-api", environment="PRODUCTION",
-                                 incident_title="Payments failing", incident_text=text,
+        self.ctx = sv.RunContext(run_id=uuid.uuid4(), incident_title="Payments failing", incident_text=text,
                                  budget=budget or RunBudget(), call_status=call_status,
                                  search=lambda q: self.searches.append(q) or self.hits,
                                  on_routed=self.routed.append, start=start)

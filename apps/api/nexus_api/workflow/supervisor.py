@@ -26,7 +26,6 @@ from nexus_api.workflow import fake_model, proposal  # noqa: E402
 from nexus_api.workflow.llm import LLM, MAX_REPLY_CHARS, DataBlock, LLMReply, LLMRequest, LLMUnavailable  # noqa: E402
 
 ROUTER, INVESTIGATION, REMEDIATION = "router", "investigation", "remediation"
-NODES = (ROUTER, INVESTIGATION, REMEDIATION)
 # Where each step may go next. The model's answer is compared with this table; it can never change it.
 ALLOWED_NEXT: Mapping[str, frozenset[str]] = MappingProxyType({
     ROUTER: frozenset({INVESTIGATION}),
@@ -86,8 +85,6 @@ def parse(model: type[StrictModel], text) -> StrictModel | None:
 @dataclass
 class RunContext:
     run_id: uuid.UUID
-    service: str                       # what the IT operator chose
-    environment: str
     incident_title: str
     incident_text: str
     budget: RunBudget
