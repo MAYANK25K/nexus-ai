@@ -86,3 +86,126 @@ def test_no_module_is_imported_twice_in_the_demo_tools():
         tree = ast.parse((ROOT / "tools" / name).read_text(encoding="utf-8"))
         imported = [alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names]
         assert len(imported) == len(set(imported)), (name, imported)
+
+
+class Answer:
+    def __init__(self, returncode):
+        self.returncode = returncode
+
+
+def say(excinfo) -> str:
+    return str(excinfo.value)
+
+
+def test_docker_missing_or_not_started_gets_a_plain_message(monkeypatch):
+    monkeypatch.setattr(demo.shutil, "which", lambda name: None)
+    with pytest.raises(SystemExit) as gone:
+        demo.need_docker()
+    assert "not installed" in say(gone)
+    monkeypatch.setattr(demo.shutil, "which", lambda name: "docker")
+    monkeypatch.setattr(demo.subprocess, "run", lambda argv, **kw: Answer(1))  # the engine does not answer
+    with pytest.raises(SystemExit) as gone:
+        demo.need_docker()
+    assert "installed but not running" in say(gone) and "Docker Desktop" in say(gone)
+    monkeypatch.setattr(demo.subprocess, "run", lambda argv, **kw: Answer(0))
+    demo.need_docker()
+
+
+def test_setup_checks_docker_before_it_touches_anything(monkeypatch, tmp_path):
+    touched = []
+    monkeypatch.setattr(demo, "need_docker", lambda: (_ for _ in ()).throw(SystemExit("Docker is not running")))
+    monkeypatch.setattr(demo, "fill_env", lambda *a, **kw: touched.append("env"))
+    with pytest.raises(SystemExit):
+        demo.setup()
+    assert touched == [], "no .env is written while Docker is unusable"
+
+
+def test_start_before_setup_says_to_run_setup(monkeypatch, tmp_path):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    monkeypatch.setattr(demo, "ENV_FILE", tmp_path / "missing.env")
+    with pytest.raises(SystemExit) as gone:
+        demo.start()
+    assert "python tools/demo.py setup" in say(gone)
+    env = tmp_path / ".env"
+    env.write_text("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE=" + (tmp_path / "no-key.pem").as_posix() + "\n", encoding="utf-8")
+    monkeypatch.setattr(demo, "ENV_FILE", env)
+    os.environ.pop("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE", None)
+    for command in (demo.start, demo.verify, demo.passwords):
+        with pytest.raises(SystemExit) as gone:
+            command()
+        assert "python tools/demo.py setup" in say(gone), command.__name__
+
+
+def test_start_names_a_stopped_database_and_a_busy_website_port(monkeypatch):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    os.environ["POSTGRES_PORT"] = "5434"
+    monkeypatch.setattr(demo, "need_setup", lambda: None)
+    monkeypatch.setattr(demo, "port_in_use", lambda port: False)
+    with pytest.raises(SystemExit) as gone:
+        demo.start()
+    assert "database is not running" in say(gone) and "5434" in say(gone) and "demo.py setup" in say(gone)
+    monkeypatch.setattr(demo, "port_in_use", lambda port: True)
+    with pytest.raises(SystemExit) as gone:
+        demo.start()
+    assert f"Port {demo.WEB_PORT} is already in use" in say(gone) and "Ctrl+C" in say(gone)
+
+
+def test_a_busy_database_port_is_named_with_a_way_out(monkeypatch):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    os.environ["POSTGRES_PORT"] = "5434"
+    monkeypatch.setattr(demo, "compose", lambda *argv: (_ for _ in ()).throw(SystemExit("stopped")))
+    monkeypatch.setattr(demo, "port_in_use", lambda port: True)
+    with pytest.raises(SystemExit) as gone:
+        demo.start_database()
+    assert "port 5434" in say(gone) and "NEXUS_DEMO_PORT" in say(gone)
+    monkeypatch.setattr(demo, "port_in_use", lambda port: False)
+    with pytest.raises(SystemExit) as gone:
+        demo.start_database()
+    assert "Docker message above" in say(gone)
+
+
+def test_port_in_use_sees_a_listening_socket():
+    import socket
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        port = server.getsockname()[1]
+        assert demo.port_in_use(port) is True
+    assert demo.port_in_use(port) is False
+
+
+def test_a_failed_step_says_which_step_and_what_to_do(monkeypatch):
+    monkeypatch.setattr(demo.subprocess, "run", lambda argv, **kw: Answer(3))
+    with pytest.raises(SystemExit) as gone:
+        demo.run("tool", what="creating the tables", hint="Try this.")
+    assert "creating the tables" in say(gone) and "code 3" in say(gone) and "Try this." in say(gone)
+
+
+def test_stop_without_setup_does_nothing_and_says_so(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(demo, "ENV_FILE", tmp_path / "missing.env")
+    monkeypatch.setattr(demo, "need_docker", lambda: pytest.fail("docker must not be asked"))
+    demo.stop()
+    assert "never set up" in capsys.readouterr().out
+
+
+def test_a_bad_demo_port_and_an_old_python_are_explained(monkeypatch):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    os.environ["NEXUS_DEMO_PORT"] = "five"
+    with pytest.raises(SystemExit) as gone:
+        demo.isolate()
+    assert "NEXUS_DEMO_PORT must be a number" in say(gone)
+    import importlib.util
+    monkeypatch.setattr(sys, "version_info", (3, 9, 18, "final", 0))
+    spec = importlib.util.spec_from_file_location("demo_old_python", ROOT / "tools" / "demo.py")
+    with pytest.raises(SystemExit) as gone:
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    assert "Python 3.11 or newer" in say(gone) and "3.9" in say(gone)
+
+
+def test_a_missing_package_is_explained_not_shown_as_a_traceback(monkeypatch, capsys):
+    def broken():
+        raise ModuleNotFoundError("No module named 'psycopg'", name="psycopg")
+    monkeypatch.setattr(demo, "setup", broken)
+    assert demo.main(["setup"]) == 1
+    out = capsys.readouterr().out
+    assert "psycopg" in out and "virtual environment" in out and "requirements.lock" in out

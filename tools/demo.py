@@ -15,9 +15,14 @@ with a development or test database. To use another port, set NEXUS_DEMO_PORT be
 import os
 import secrets
 import shutil
+import socket
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
+
+if sys.version_info < (3, 11):  # the code below uses newer syntax and would fail with a confusing TypeError
+    raise SystemExit(f"Python 3.11 or newer is needed, this is {sys.version_info[0]}.{sys.version_info[1]}. "
+                     "Install a newer Python from python.org, then create the virtual environment again.")
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "apps" / "api"), str(ROOT / "tools")]
@@ -30,6 +35,8 @@ HEX_KEYS = ("NEXUS_CHECKPOINT_KEY", "NEXUS_AUDIT_KEY", "NEXUS_MFA_KEY", "NEXUS_C
             "NEXUS_LANGSMITH_PSEUDONYM_KEY")
 FOLDERS = {"NEXUS_AUDIT_ANCHOR_DIR": "anchors", "NEXUS_UPLOAD_DIR": "uploads_quarantine", "NEXUS_BACKUP_DIR": "backups"}
 SIGNING_KEY = "NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE"
+WEB_PORT = 8000  # fixed in nexus_api.web.__main__
+NOT_SET_UP = "The demo is not set up yet. Run this first:  python tools/demo.py setup"
 
 
 def defaults() -> dict:
@@ -67,7 +74,10 @@ def fill_env(path: Path = ENV_FILE, template: Path = ROOT / ".env.example", valu
 def isolate() -> None:
     """Send every command to the demo's own database and anchor folder, whatever .env says for development."""
     os.environ["COMPOSE_PROJECT_NAME"] = "nexus-demo"
-    os.environ["POSTGRES_PORT"] = os.environ.get("NEXUS_DEMO_PORT") or "5434"
+    port = os.environ.get("NEXUS_DEMO_PORT") or "5434"
+    if not port.isdigit():
+        raise SystemExit(f"NEXUS_DEMO_PORT must be a number such as 5440, not '{port}'.")
+    os.environ["POSTGRES_PORT"] = port
     os.environ["NEXUS_AUDIT_ANCHOR_DIR"] = (ROOT / "anchors" / "demo").as_posix()
 
 
@@ -81,6 +91,45 @@ def trust_list() -> Path:
     return Path(os.environ[SIGNING_KEY]).parent / "anchor_trust_list.json"
 
 
+def port_in_use(port: int) -> bool:
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+
+
+def need_docker() -> None:
+    """Stop with a plain message if Docker is missing, or installed but not started (the usual beginner problem)."""
+    docker = shutil.which("docker")
+    if docker is None:
+        raise SystemExit("Docker is not installed or not on PATH. Install Docker Desktop from docker.com, start it, "
+                         "then run this command again.")
+    try:
+        ask = [docker, "version", "--format", "{{.Server.Version}}"]
+        answers = subprocess.run(ask, capture_output=True, timeout=60, check=False).returncode == 0  # nosec B603
+    except subprocess.TimeoutExpired:
+        answers = False
+    if not answers:
+        raise SystemExit("Docker is installed but not running. Open Docker Desktop and wait until it says the engine "
+                         "is running (this can take a minute), then run this command again.")
+
+
+def need_setup() -> None:
+    """For commands that need what setup made: the .env file and the anchor signing key."""
+    if not ENV_FILE.exists():
+        raise SystemExit(NOT_SET_UP)
+    load()
+    key = os.environ.get(SIGNING_KEY)
+    if not key or not Path(key).exists():
+        raise SystemExit(NOT_SET_UP)
+
+
+def need_database() -> None:
+    port = int(os.environ["POSTGRES_PORT"])
+    if not port_in_use(port):
+        raise SystemExit(f"The demo database is not running (nothing answers on port {port}). Start Docker Desktop, "
+                         "then run:  python tools/demo.py setup   (it is safe to run again)")
+
+
 def build_portals() -> bool:
     """Install the locked packages and build apps/web. False if Node.js is missing; the plain pages still work."""
     npm = shutil.which("npm")
@@ -88,29 +137,52 @@ def build_portals() -> bool:
         return False
     for argv in (("ci", "--no-audit"), ("run", "build")):
         if subprocess.run([npm, *argv], cwd=ROOT / "apps" / "web", check=False).returncode != 0:  # nosec B603
-            raise SystemExit("the portals could not be built; see the message above")
+            raise SystemExit("The website could not be built; the messages above say why. If npm complains about the "
+                             "Node.js version, install Node.js 22 or newer. Everything else is ready: you can already "
+                             "run  python tools/demo.py start  and open the plain pages at /ui/login.")
     return True
 
 
 def compose(*argv: str) -> None:
-    run("docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra" / "docker-compose.yml"), *argv)
+    run("docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra" / "docker-compose.yml"), *argv,
+        what=f"'docker compose {argv[0]}'")
 
 
 def stop() -> None:
+    if not ENV_FILE.exists():
+        print("Nothing to stop: the demo was never set up.")
+        return
+    need_docker()
     load()
     compose("stop")
+    print("The demo database is stopped and its data is kept. To use the demo again, run:  python tools/demo.py setup")
 
 
-def run(*argv: str) -> None:
+def run(*argv: str, what: str = "", hint: str = "") -> None:
+    """Run a program and stop with a readable message if it fails. Its own output is already on the screen."""
     done = subprocess.run(list(argv), cwd=ROOT, check=False)  # nosec B603
     if done.returncode != 0:
-        raise SystemExit(f"stopped: '{' '.join(argv[:3])} ...' failed with code {done.returncode}")
+        raise SystemExit(f"Stopped: {what or argv[0]} failed (code {done.returncode}). The lines above say why. "
+                         f"{hint}".strip())
+
+
+def start_database() -> None:
+    try:
+        compose("up", "-d", "--wait", "db")
+    except SystemExit:
+        port = os.environ["POSTGRES_PORT"]
+        if port_in_use(int(port)):
+            raise SystemExit(f"The database could not start: port {port} on this computer is used by another program. "
+                             "Close that program, or pick a free number and run setup again (PowerShell: "
+                             "$env:NEXUS_DEMO_PORT = '5440'). Use the same number for start, verify and stop."
+                             ) from None
+        raise SystemExit("The database could not start. The Docker message above says why. Is Docker Desktop fully "
+                         "started? Then run setup again.") from None
 
 
 def setup() -> None:
     sys.stdout.reconfigure(line_buffering=True)  # so our step lines do not jump behind the output of docker and npm
-    if shutil.which("docker") is None:
-        raise SystemExit("Docker is not installed or not on PATH. Install and start Docker Desktop first.")
+    need_docker()
     filled = fill_env()
     print(f"[1/6] .env ready ({len(filled)} settings filled in)")
     load()
@@ -118,11 +190,14 @@ def setup() -> None:
         Path(os.environ.get(name) or ROOT / folder).mkdir(parents=True, exist_ok=True)
     make_signing_key()
     print("[2/6] folders and anchor signing key ready")
-    compose("up", "-d", "--wait", "db")
+    start_database()
     print("[3/6] database is running")
-    run(sys.executable, "-m", "db.setup")
+    run(sys.executable, "-m", "db.setup", what="creating the tables",
+        hint="If it says 'password authentication failed', an older demo database is still there from before you "
+             "deleted .env. To start again from nothing (this deletes the demo data):  docker compose --env-file .env "
+             "-p nexus-demo -f infra/docker-compose.yml down -v   and then run setup again.")
     print("[4/6] tables and roles ready")
-    run(sys.executable, str(ROOT / "tools" / "seed_demo.py"))
+    run(sys.executable, str(ROOT / "tools" / "seed_demo.py"), what="creating the demo accounts")
     print("[5/6] demo accounts ready")
     print("[6/6] website built" if build_portals() else
           "[6/6] Node.js was not found, so only the plain pages at /ui/login will work. Install Node.js 22 or newer "
@@ -140,7 +215,11 @@ def make_signing_key() -> None:
 
 
 def start() -> None:
-    load()
+    need_setup()
+    need_database()
+    if port_in_use(WEB_PORT):
+        raise SystemExit(f"Port {WEB_PORT} is already in use. Most likely the demo is still running in another "
+                         "window: stop it there with Ctrl+C. Otherwise another program uses that port.")
     os.environ["NEXUS_WEB_ORIGIN"] = WEB_ORIGIN  # the server accepts form posts only from exactly this address
     os.environ["NEXUS_AUDIT_TRUST_LIST"] = str(trust_list())  # the public key that setup made
     from nexus_api.web.__main__ import main as web_main
@@ -149,7 +228,8 @@ def start() -> None:
 
 
 def verify() -> None:
-    load()
+    need_setup()
+    need_database()
     run(sys.executable, str(ROOT / "tools" / "verify_audit_chain.py"))
     run(sys.executable, str(ROOT / "tools" / "write_audit_anchor.py"))
     run(sys.executable, str(ROOT / "tools" / "verify_audit_anchors.py"), "--anchors",
@@ -159,7 +239,8 @@ def verify() -> None:
 def passwords() -> None:
     """New passwords for the demo accounts only (the .test addresses). It uses the normal password reset, so the change
     is audited and the account is signed out everywhere."""
-    load()
+    need_setup()
+    need_database()
     from nexus_api.identity.sessions import SessionService
     from seed_demo import ACCOUNTS, DEFAULT_DOMAIN
     service = SessionService()
@@ -176,7 +257,12 @@ def main(argv=None) -> int:
     if len(args) != 1 or args[0] not in commands:
         print(__doc__)
         return 1
-    commands[args[0]]()
+    try:
+        commands[args[0]]()
+    except ModuleNotFoundError as exc:
+        print(f"A Python package is missing: {exc.name}. Is the virtual environment active? Then run:\n"
+              "  python -m pip install --require-hashes -r requirements.lock")
+        return 1
     return 0
 
 
