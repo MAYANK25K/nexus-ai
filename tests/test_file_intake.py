@@ -15,6 +15,7 @@ import pytest
 from nexus_api.knowledge import intake
 from nexus_api.knowledge.intake import IntakeRejected, validate_upload
 from nexus_api.knowledge.parse import DOCX_MEDIA, MAX_TEXT_BYTES, parse_file
+from nexus_api.knowledge.retrieval import chunk_text
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 DOC = f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}"><w:body>{{}}</w:body></w:document>'
@@ -220,7 +221,26 @@ def test_file02_text_and_docx_parse_in_a_subprocess(tmp_path):
     assert parse_file(stored(tmp_path, "héllo\nworld".encode()), "text/plain").text == "héllo\nworld"
     body = paragraph("First") + "<w:p><w:r><w:t>Se</w:t></w:r><w:r><w:tab/><w:t>cond</w:t></w:r></w:p>"
     result = parse_file(stored(tmp_path, docx(body)), DOCX_MEDIA)
-    assert result.ok and result.text == "First\nSe\tcond"
+    assert result.ok and result.text == "First\n\nSe\tcond"
+
+
+def test_file02_text_box_is_read_once(tmp_path):
+    box = f"<w:r><w:pict><w:txbxContent>{paragraph('in the box')}</w:txbxContent></w:pict></w:r>"
+    body = f"<w:p><w:r><w:t>before </w:t></w:r>{box}<w:r><w:t>after</w:t></w:r></w:p>"
+    assert parse_file(stored(tmp_path, docx(body)), DOCX_MEDIA).text == "before after\n\nin the box"
+
+
+def test_file02_paragraphs_inside_paragraphs_do_not_multiply_the_text(tmp_path):
+    body = "<w:p>" * 100 + "<w:r><w:t>" + "x" * 100_000 + "</w:t></w:r>" + "</w:p>" * 100
+    result = parse_file(stored(tmp_path, docx(body)), DOCX_MEDIA)  # once per level would be 10 MB, over the limit
+    assert result.ok and result.text.count("x") == 100_000
+
+
+def test_file02_word_paragraphs_are_not_cut_in_the_middle(tmp_path):
+    sentence = "Step {} of the runbook ends with a full stop."
+    text = parse_file(stored(tmp_path, docx("".join(paragraph(sentence.format(i)) for i in range(80)))), DOCX_MEDIA).text
+    chunks = chunk_text(text)
+    assert len(chunks) > 1 and all(c.startswith("Step ") and c.endswith("stop.") for c in chunks)
 
 
 def test_file02_hanging_parser_times_out_and_is_killed(tmp_path):

@@ -119,6 +119,15 @@ def _safe_xml_root(xml: bytes):
         raise _Reject("XML_INVALID") from None
 
 
+def _own_nodes(node):
+    """Everything in a paragraph except paragraphs inside it, such as a text box. Those get their own turn. Counting
+    them again on every level let a file of 1 KB with 300 levels fill 300 MB of memory."""
+    for child in node:
+        if child.tag != W_NS + "p":
+            yield child
+            yield from _own_nodes(child)
+
+
 def _docx_text(path: str) -> str:
     import zipfile  # noqa: PLC0415  (only the worker needs it)
     try:
@@ -138,7 +147,7 @@ def _docx_text(path: str) -> str:
     paragraphs = []
     for para in root.iter(W_NS + "p"):
         parts = []
-        for node in para.iter():
+        for node in _own_nodes(para):
             if node.tag == W_NS + "t":
                 parts.append(node.text or "")
             elif node.tag in (W_NS + "tab",):
@@ -146,7 +155,7 @@ def _docx_text(path: str) -> str:
             elif node.tag in (W_NS + "br", W_NS + "cr"):
                 parts.append("\n")
         paragraphs.append("".join(parts))
-    return "\n".join(paragraphs)
+    return "\n\n".join(paragraphs)  # a blank line is how chunk_text() recognises a paragraph
 
 
 def _worker(argv) -> int:
