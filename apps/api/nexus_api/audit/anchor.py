@@ -1,26 +1,9 @@
-"""Audit anchor writer (AUD-12; decisions D-02, D-16, D-25).
+"""Once an hour, copy the newest entry of every audit chain to a place outside the database.
 
-Every hour (the scheduler runs tools/write_audit_anchor.py) the head of each chain (chain_id, seq, event_hash, mac)
-is written to a location OUTSIDE the database. Someone who later rewrites the database can then only rewrite history
-after the last anchor.
-
-If the write fails:
-1. the job retries a bounded number of times with doubling, capped delays;
-2. the run is recorded as FAILED, so its period shows as unanchored (unanchored_periods);
-3. ANCHOR_FAILED is audited on the platform chain (ids, codes and integers only);
-4. a SEV2 alert is sent (D-25: one missed anchor is not yet an incident, but someone must look today);
-5. once no anchor has succeeded for 6 hours, the state is paused, ANCHOR_PAUSED is audited and a SEV1 alert is sent.
-   high_risk_executions_paused() is then True and the execution worker must refuse new HIGH and CRITICAL actions.
-A later success clears the pause and audits ANCHOR_RESUMED.
-
-high_risk_executions_paused() also checks the AGE of the last success itself, so a writer that stopped running
-(crashed scheduler, no failures recorded) still pauses after 6 hours. A fresh install counts from the migration time.
-
-Where anchors live outside development is decision D-13 (open, Phase 7). Since Phase 7 (D-35) every record is signed
-with the Ed25519 key in NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE (audit/signing.py). Without that setting records are
-written with "signed": false and a warning is logged; the verifier (audit/verifier.py) rejects such records. A key
-that is configured but cannot be loaded fails every write (fail closed, through the normal failure path).
-DirectoryAnchorStore is the development store: a local folder, NOT independent of this machine.
+Somebody who takes over the database can rewrite the audit record, but not these copies. If no copy could be written
+for 6 hours, high-risk fixes stop until it works again, because nobody could prove afterwards what happened.
+The copies are signed in signing.py and compared with the database in verifier.py. Why it works this way: decision D-25
+in docs/SECURITY_DECISIONS.md.
 """
 import json
 import logging
@@ -43,16 +26,16 @@ from nexus_api.audit.signing import AnchorKeyError, AnchorSigner
 log = logging.getLogger("nexus.audit.anchor")
 
 PERIOD = timedelta(hours=1)
-PAUSE_AFTER = timedelta(hours=6)  # D-16
-MAX_ATTEMPTS = 4                  # one try and three retries in a run; the next hourly run starts over
-BASE_DELAY = 2.0                  # seconds: 2, 4, 8 ... capped at MAX_DELAY
+PAUSE_AFTER = timedelta(hours=6)
+MAX_ATTEMPTS = 4                  # per run; the next hourly run starts over
+BASE_DELAY = 2.0                  # seconds, doubled after each failure: 2, 4, 8
 MAX_DELAY = 60.0
 RECORD_VERSION = 1
-SIGNER_FROM_ENV = object()  # run_anchor default: load the signing key from the environment
+SIGNER_FROM_ENV = object()  # needed because None already means "do not sign"
 
 
 class AnchorWriteError(Exception):
-    """A store could not write the anchor. Carries a short code only (it goes into the audit log and the alert)."""
+    """The copy was not written. Holds only a short code, because it ends up in the audit record and in an alert."""
 
     def __init__(self, code: str):
         self.code = code if CODE.match(code or "") else "WRITE_FAILED"
@@ -61,15 +44,14 @@ class AnchorWriteError(Exception):
 
 class AnchorStore(Protocol):
     def write(self, record: dict) -> None:
-        """Durably store one anchor record, or raise. Returning means the record is on stable storage."""
+        """Return only when the record is safely on disk. Raise in every other case."""
 
 
 class DirectoryAnchorStore:
-    """Development store: appends one JSON line per run to <dir>/anchors-YYYY-MM-DD.jsonl and fsyncs it.
+    """Appends one JSON line per run to anchors-YYYY-MM-DD.jsonl in the folder NEXUS_AUDIT_ANCHOR_DIR.
 
-    The folder comes from NEXUS_AUDIT_ANCHOR_DIR. If it is unset or missing, every write fails (fail closed), and that
-    failure goes through the normal path: audited, alerted, and after 6 hours high-risk work pauses. The folder is not
-    created on demand, so a typo in the setting cannot quietly anchor into the wrong place.
+    A missing folder is an error and is never created here. Otherwise a typo in the setting would quietly send the
+    copies to the wrong place. A folder on the same computer is fine for development, but it is no outside proof.
     """
 
     def __init__(self, directory: Optional[os.PathLike | str]):
@@ -95,7 +77,7 @@ class DirectoryAnchorStore:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            if created and os.name != "nt":  # make the new file's directory entry durable too (POSIX only)
+            if created and os.name != "nt":  # on Linux the folder must be synced too
                 dfd = os.open(self.directory, os.O_RDONLY)
                 try:
                     os.fsync(dfd)
@@ -105,7 +87,8 @@ class DirectoryAnchorStore:
             raise AnchorWriteError("OS_ERROR") from exc
 
     def read_all(self) -> list[dict]:
-        """Every record, oldest file first. A torn last line (crash mid-write) is skipped, never trusted."""
+        """Every readable record, oldest file first. For tests: auditors use read_anchor_dir() in verifier.py, which
+        also reports the lines it could not read."""
         if self.directory is None or not self.directory.is_dir():
             return []
         records = []
@@ -119,7 +102,8 @@ class DirectoryAnchorStore:
 
 
 class SigningStore:
-    """Signs each record, then hands it to the real store. With a broken key every write fails with its code."""
+    """Signs each record and hands it to the real store. Without a usable key it refuses, so that an unsigned copy is
+    never written by accident."""
 
     def __init__(self, store: AnchorStore, signer: Optional[AnchorSigner], broken_code: Optional[str] = None):
         self.store, self.signer, self.broken_code = store, signer, broken_code
@@ -131,7 +115,7 @@ class SigningStore:
 
 
 def signing_store(store: AnchorStore, signer=SIGNER_FROM_ENV) -> AnchorStore:
-    """Wrap a store so records are signed. signer=None means unsigned on purpose (tests, or no key configured)."""
+    """Wrap a store so that its records are signed. signer=None means unsigned on purpose, which tests use."""
     if signer is SIGNER_FROM_ENV:
         try:
             signer = AnchorSigner.from_env()
@@ -139,7 +123,7 @@ def signing_store(store: AnchorStore, signer=SIGNER_FROM_ENV) -> AnchorStore:
             log.error("audit anchor signing key unusable: %s", exc.code)
             return SigningStore(store, None, exc.code)
         if signer is None:
-            if os.environ.get("NEXUS_ENV", "local") != "local":  # outside a developer machine: fail closed (D-35)
+            if os.environ.get("NEXUS_ENV", "local") != "local":  # only a developer may work without a key
                 log.error("audit anchor signing key is not set: anchors are not written")
                 return SigningStore(store, None, "SIGNING_KEY_MISSING")
             log.warning("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE is not set: anchors are written UNSIGNED and verifiers "
@@ -154,27 +138,27 @@ class AnchorResult:
     attempts: int
     chains: int
     error_code: Optional[str]
-    paused: bool         # state after this run
+    paused: bool         # after this run
     newly_paused: bool
     resumed: bool
     alerts_delivered: bool
 
 
 def backoff_delay(attempt: int, base: float = BASE_DELAY, cap: float = MAX_DELAY) -> float:
-    """Delay after failed attempt number `attempt` (1-based): base, 2*base, 4*base ... never more than cap."""
+    """Seconds to wait after failed attempt number `attempt`, counted from 1."""
     return min(cap, base * (2 ** (attempt - 1)))
 
 
 def _error_code(exc: Exception) -> str:
     if isinstance(exc, AnchorWriteError):
         return exc.code
-    code = re.sub(r"[^A-Z0-9_]", "", type(exc).__name__.upper())[:40]  # a class name, never the message
+    code = re.sub(r"[^A-Z0-9_]", "", type(exc).__name__.upper())[:40]  # the class name only, the text may hold data
     return code or "WRITE_FAILED"
 
 
 def write_with_retry(store: AnchorStore, record: dict, *, max_attempts: int = MAX_ATTEMPTS, base_delay: float = BASE_DELAY,
                      max_delay: float = MAX_DELAY, sleep: Callable[[float], None] = time.sleep) -> tuple:
-    """Returns (ok, attempts, error_code). Any exception from a store counts as a failed attempt."""
+    """Returns (ok, attempts, error_code)."""
     if not 1 <= max_attempts <= 20:
         raise ValueError("max_attempts must be between 1 and 20")
     code = None
@@ -182,7 +166,7 @@ def write_with_retry(store: AnchorStore, record: dict, *, max_attempts: int = MA
         try:
             store.write(record)
             return True, attempt, None
-        except Exception as exc:  # a pluggable store may raise anything; all of it is a failed write
+        except Exception as exc:  # whatever a store raises, the copy was not written
             code = _error_code(exc)
             log.warning("audit anchor write attempt %d failed: %s", attempt, code)
         if attempt < max_attempts:
@@ -204,18 +188,18 @@ def build_record(run_id: uuid.UUID, anchored_at: datetime, heads) -> dict:
         "v": RECORD_VERSION, "run_id": str(run_id), "anchored_at": _iso(anchored_at),
         "period_start": _iso(period_start), "period_end": _iso(period_start + PERIOD),
         "heads": [{"chain_id": str(cid), "seq": seq, "event_hash": h, "mac": m} for cid, seq, h, m in heads],
-        "signed": False,  # AnchorSigner.sign() sets True and adds alg, key_id and sig (D-35)
+        "signed": False,  # AnchorSigner.sign() changes this and adds the signature
     }
 
 
 def run_anchor(conn, keys: AuditKeys, store: AnchorStore, channel: AlertChannel, *, now: Optional[datetime] = None,
                sleep: Callable[[float], None] = time.sleep, max_attempts: int = MAX_ATTEMPTS,
                base_delay: float = BASE_DELAY, max_delay: float = MAX_DELAY, signer=SIGNER_FROM_ENV) -> AnchorResult:
-    """One anchor run. `conn` is an autocommit connection as nexus_auth. `now` is for tests; default is database time.
-    `signer` defaults to the key in the environment (see signing_store); pass an AnchorSigner, or None for unsigned.
+    """Write one copy, record how it went, and alert somebody if it failed.
 
-    Database errors propagate (nothing can be recorded then; the age check still pauses after 6 hours).
-    Alert delivery trouble does not: the run is already recorded and audited, and alerts_delivered says what happened.
+    `conn` must be an autocommit connection of nexus_auth. Tests pass `now` to move the clock.
+    A database error is not caught, since nothing could be recorded anyway. An alert that could not be sent is
+    reported in alerts_delivered, because the run itself is already stored at that point.
     """
     started = now or conn.execute("SELECT now()").fetchone()[0]
     run_id = uuid.uuid4()
@@ -274,15 +258,15 @@ def run_anchor(conn, keys: AuditKeys, store: AnchorStore, channel: AlertChannel,
         try:
             channel.send(alert)
         except AlertDeliveryError:
-            delivered = False  # send() already logged it; the run itself is recorded and audited
+            delivered = False  # send() has logged it
     return AnchorResult(run_id, ok, attempts, len(heads), code, paused, newly_paused, resumed, delivered)
 
 
 def high_risk_executions_paused(conn, now: Optional[datetime] = None) -> bool:
-    """True when new HIGH and CRITICAL actions must not start (D-16). Works as nexus_app, nexus_auth or the verifier.
+    """True when no new HIGH or CRITICAL fix may start.
 
-    Paused when the writer set the flag OR when the last success (or the install, if never) is 6 hours old or more,
-    so a writer that silently stopped still pauses. A missing state row or a database error also counts as paused.
+    The age of the last good copy is checked here as well. If the writer has crashed, nobody sets the flag, but the
+    copies still get too old. When the state cannot be read at all, the answer is "paused".
     """
     try:
         row = conn.execute(
@@ -295,8 +279,7 @@ def high_risk_executions_paused(conn, now: Optional[datetime] = None) -> bool:
 
 
 def unanchored_periods(conn) -> list[tuple[datetime, datetime]]:
-    """Periods where every recorded run failed. Hours with no run at all (writer not running) are not listed here;
-    the age check in high_risk_executions_paused covers that case."""
+    """Hours in which every run failed. An hour without any run is not listed, because nothing was recorded for it."""
     return [(r[0], r[1]) for r in conn.execute(
         "SELECT period_start, period_end FROM audit_anchor_runs GROUP BY period_start, period_end "
         "HAVING bool_and(status = 'FAILED') ORDER BY period_start").fetchall()]

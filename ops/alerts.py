@@ -1,7 +1,7 @@
-"""The alert channel (OPS-05): a private GitHub issue labelled `security-alert`, plus email.
+"""Tell a person that something is wrong: a GitHub issue, an email, or both.
 
-Both are optional, and each one that is configured is tried. If NOTHING could be delivered, send() raises,
-because a security alert must never be dropped silently.
+Every channel that is set up is tried. If none of them worked, send() raises, because a security alert must not
+disappear quietly. The GitHub repository has to be a private one: anybody can read the issues of a public one.
 """
 import logging
 import os
@@ -23,15 +23,15 @@ class AlertDeliveryError(Exception):
 
 @dataclass(frozen=True)
 class Alert:
-    severity: str  # SEV1 to SEV4, see docs/INCIDENT_RESPONSE.md
+    severity: str  # SEV1 is the worst, see docs/INCIDENT_RESPONSE.md
     title: str
-    body: str      # ids and codes only: never customer data or secrets
+    body: str      # ids and codes only, because it leaves our system
 
 
 @dataclass(frozen=True)
 class AlertChannel:
     github_repo: str = ""            # "owner/name"
-    github_token: str = field(default="", repr=False)           # fine-grained token with Issues: write on that one repository
+    github_token: str = field(default="", repr=False)  # needs only "Issues: write" on that repository
     github_api: str = "https://api.github.com"
     smtp_host: str = ""
     smtp_port: int = 587
@@ -83,17 +83,17 @@ class AlertChannel:
                 errors["email"] = type(exc).__name__
         if not delivered:
             why = ",".join(f"{channel}:{kind}" for channel, kind in errors.items()) or "no channel configured"
-            log.error("ALERT NOT DELIVERED (%s): %s %s", Safe(why), alert.severity, Safe(alert.title))  # code-authored
+            log.error("ALERT NOT DELIVERED (%s): %s %s", Safe(why), alert.severity, Safe(alert.title))
             raise AlertDeliveryError(f"no channel delivered the alert: {errors or 'none configured'}")
         return delivered
 
 
 def dead_job_alert(channel: AlertChannel):
-    """A callback for JobQueue(on_dead=...): QUEUE-04 'raises an alert'. Never lets alert trouble break the worker."""
+    """For JobQueue(on_dead=...). An alert that cannot be sent must not stop the worker."""
     def on_dead(job):
         try:
             channel.send(Alert("SEV3", "Job moved to dead-letter",
                                f"job={job.id} kind={job.kind} tenant={job.tenant_id} attempts={job.attempts}"))
         except AlertDeliveryError:
-            pass  # already logged as an error by send()
+            pass  # send() has logged it
     return on_dead

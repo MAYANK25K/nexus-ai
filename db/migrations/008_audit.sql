@@ -1,6 +1,5 @@
--- Phase 2, step 5: tamper-evident audit log (decision D-02; AUD-01 to 06, 09, 10). Runs as nexus_owner.
--- One chain per tenant, plus the platform chain (chain_id = the nil UUID) for events without a tenant.
--- Hashes and MACs are computed in the application: the HMAC key never enters the database.
+-- The audit record. Each company has its own chain of events. One more chain, with an id of only zeros, holds the
+-- events that belong to no company. The app computes the hashes, so the secret key never reaches the database.
 CREATE TABLE IF NOT EXISTS app.audit_events (
     chain_id       uuid NOT NULL,
     seq            bigint NOT NULL CHECK (seq >= 1),
@@ -20,7 +19,7 @@ CREATE TABLE IF NOT EXISTS app.audit_events (
     PRIMARY KEY (chain_id, seq)
 );
 
--- Serialised append: the writer locks its chain's head row in the business transaction (no forks, no duplicates).
+-- The newest event of each chain. A writer locks this row first, so two events can never get the same number.
 CREATE TABLE IF NOT EXISTS app.audit_chain_heads (
     chain_id  uuid PRIMARY KEY,
     last_seq  bigint NOT NULL DEFAULT 0,
@@ -28,8 +27,8 @@ CREATE TABLE IF NOT EXISTS app.audit_chain_heads (
     last_mac  text NOT NULL DEFAULT repeat('0', 64)
 );
 
--- Insert-only, even for the owner: UPDATE, DELETE and TRUNCATE are refused by a trigger as well as by grants.
--- (The owner could drop the trigger: the hash and MAC chains, and later the signed anchors, are the real defence.)
+-- Events can be added but not changed or deleted. An administrator could remove this trigger, so it only stops
+-- accidents and the app roles. The hash chain and the signed copies outside the database are the real protection.
 CREATE OR REPLACE FUNCTION app.audit_events_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     RAISE EXCEPTION 'audit_events is insert-only' USING ERRCODE = 'insufficient_privilege';
@@ -46,7 +45,7 @@ ALTER TABLE app.audit_events      FORCE ROW LEVEL SECURITY;
 ALTER TABLE app.audit_chain_heads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.audit_chain_heads FORCE ROW LEVEL SECURITY;
 
--- Identity module: writes identity events into any chain (it works before and across tenants).
+-- Sign-in writes to any chain, because it works before a company is chosen.
 DROP POLICY IF EXISTS auth_all ON app.audit_events;
 CREATE POLICY auth_all ON app.audit_events TO nexus_auth USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS auth_all ON app.audit_chain_heads;
@@ -54,7 +53,7 @@ CREATE POLICY auth_all ON app.audit_chain_heads TO nexus_auth USING (true) WITH 
 GRANT SELECT, INSERT ON app.audit_events TO nexus_auth;
 GRANT SELECT, INSERT, UPDATE ON app.audit_chain_heads TO nexus_auth;
 
--- Runtime role: its own tenant's chain only.
+-- The app sees and writes only the chain of the current company.
 DROP POLICY IF EXISTS tenant_isolation ON app.audit_events;
 CREATE POLICY tenant_isolation ON app.audit_events TO nexus_app
     USING (chain_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
@@ -66,7 +65,7 @@ CREATE POLICY tenant_isolation ON app.audit_chain_heads TO nexus_app
 GRANT SELECT, INSERT ON app.audit_events TO nexus_app;
 GRANT SELECT, INSERT, UPDATE ON app.audit_chain_heads TO nexus_app;
 
--- Verifier: reads every chain, writes nothing.
+-- The auditor reads every chain and writes nothing.
 DROP POLICY IF EXISTS verify_read ON app.audit_events;
 CREATE POLICY verify_read ON app.audit_events FOR SELECT TO nexus_audit_verify USING (true);
 DROP POLICY IF EXISTS verify_read ON app.audit_chain_heads;

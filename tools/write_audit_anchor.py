@@ -1,15 +1,14 @@
-"""Write one audit anchor: the head of every chain, to NEXUS_AUDIT_ANCHOR_DIR (AUD-12, D-25).
+"""Copy the newest entry of every audit chain to the folder NEXUS_AUDIT_ANCHOR_DIR, once.
 
-Run it every hour from the scheduler (Task Scheduler on the laptop, cron on a server):
     python tools/write_audit_anchor.py [--base-delay SECONDS]
-It connects as nexus_auth (NEXUS_AUTH_PASSWORD). A failed write is retried (bounded backoff), recorded, audited as
-ANCHOR_FAILED and alerted as SEV2; after 6 hours without success high and critical executions pause (SEV1).
+
+The scheduler (python -m nexus_api.scheduler) does the same every hour. Use this to do it by hand or from cron.
 
 Exit codes:
-    0  anchor written
-    2  anchor NOT written: recorded, audited and alerted
-    3  alert(s) could not be delivered (the run itself is recorded and audited; check the log)
-    1  unexpected error, for example the database is unreachable: nothing was recorded
+    0  written
+    2  not written; this was recorded and an alert was sent
+    3  an alert could not be sent, see the log
+    1  something else went wrong, for example no database; nothing was recorded
 """
 import argparse
 import os

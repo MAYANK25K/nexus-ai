@@ -1,20 +1,17 @@
-"""Auditor's verifier: check every audit chain against the signed anchors (AUD-07, AUD-08; decision D-35).
+"""For auditors: check the audit record against the signed copies kept outside the database.
 
-    python tools/verify_audit_anchors.py --anchors <anchor folder> --trust-list <trust list .json>
+    python tools/verify_audit_anchors.py --anchors <folder> --trust-list <file.json>
                                          [--database NAME] [--chain UUID] [--with-hmac-key]
 
-It connects as nexus_audit_verify (read-only; NEXUS_AUDIT_VERIFY_PASSWORD, POSTGRES_HOST, POSTGRES_PORT,
-POSTGRES_DB or --database, for example a database restored from a backup). The trust list must come from where the
-signing key's fingerprint was published, NOT from the anchor folder or the database. No audit key is needed: the
-public SHA-256 chain is recomputed and compared with the anchors. --with-hmac-key also checks the MACs with
-NEXUS_AUDIT_KEY (only for the platform owner, who holds that key).
+It only reads, with the login nexus_audit_verify, and needs no secret audit key. Get the trust list from the owner, not
+from the folder with the copies. Use --database to check a database that was restored from a backup. --with-hmac-key is
+for the owner, who has the key, and checks the second fingerprint too.
 
 Exit codes:
-    0  every chain is intact and matches every trusted anchor (newer, not yet anchored events are listed)
-    2  TAMPERING: a chain is broken, or the database disagrees with a trusted anchor
-    4  no tampering seen, but some anchors were rejected (unsigned, unknown key, bad signature, unreadable)
-       or no trusted anchor exists at all, so nothing is independently proven
-    1  usage or setup error (bad arguments, unreadable trust list, database unreachable)
+    0  everything matches; events newer than the last copy are counted but not proven
+    2  TAMPERING: a chain is broken or does not match a trusted copy
+    4  no tampering seen, but copies were refused or there is no trusted copy, so nothing is proven
+    1  it could not run: wrong arguments, unreadable trust list, no database
 """
 import argparse
 import os
@@ -56,7 +53,7 @@ def main(argv=None) -> int:
     except AnchorKeyError as exc:
         print(f"audit anchors: trust list or key problem: {exc.code}", file=sys.stderr)
         return EXIT_ERROR
-    except (OSError, KeyError, RuntimeError) as exc:  # missing folder or setting, database unreachable
+    except (OSError, KeyError, RuntimeError) as exc:  # a missing folder or setting
         print(f"audit anchors: cannot run: {type(exc).__name__}", file=sys.stderr)
         return EXIT_ERROR
 

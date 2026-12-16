@@ -1,12 +1,9 @@
-"""Structured logs (LOG-01): one JSON object per line, with no secrets and no personal data.
+"""Logs as one JSON object per line, without secrets and without personal data.
 
-Allowlist first, like the LangSmith projection:
-- The message of OUR loggers ("nexus.*") is a constant template written in this code. Its arguments are kept only
-  when they are numbers, booleans, UUIDs, UPPER_CASE codes, short lower-case names, or marked Safe by the caller.
-  Everything else becomes "<redacted>".
-- Messages of libraries are dropped entirely, because they can be built from data. Level, logger and place stay.
-- Exceptions are reduced to their type and file:line:function frames. The exception text is never written.
-A pattern backstop runs over every text value that is left.
+Only things we know to be harmless get through: numbers, ids, codes, short lower-case names. Everything else becomes
+<redacted>. Messages of libraries are dropped, because they often contain data. Of an exception only the type and the
+place are kept, never its text. So write log messages as fixed text with %s, not as f-strings; a test checks that.
+One gap to know about: a password that looks like a short lower-case word would pass, so never log one.
 """
 import json
 import logging
@@ -21,22 +18,22 @@ from pathlib import PurePath
 REDACTED = "<redacted>"
 CODE = re.compile(r"^[A-Z][A-Z0-9_]{0,39}$")
 NAME = re.compile(r"^[a-z][a-z0-9_.\-]{0,39}$")
-# Backstop: the whole secret or personal value is replaced, not only its label.
+# A second net for text that was let through. The whole value is replaced, not only its label.
 BACKSTOP = [
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.S),
-    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),               # email address
+    re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"),               # email
     re.compile(r"(?i)\b(?:password|passwd|secret|token|api[_-]?key|authorization)\b\s*[:=]\s*(?:bearer\s+)?\S+"),
     re.compile(r"(?i)\bbearer\s+\S+"),
     re.compile(r"\b(?:sk|ls|ghp|xox[bp])[-_][A-Za-z0-9_-]{16,}"),                 # common key shapes
     re.compile(r"(?i)\b[a-z][a-z0-9+.\-]*://[^/\s:@]+:[^/\s@]+@"),                # password inside a URL
-    re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),                                         # SSN-like
-    re.compile(r"\b(?:\d[ -]?){13,19}\b"),                                        # card-like number
+    re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),                                         # US social security number
+    re.compile(r"\b(?:\d[ -]?){13,19}\b"),                                        # card number
 ]
 MAX_FRAMES = 20
 
 
 class Safe(str):
-    """Marks a string that the CODE wrote (a route template, an alert title). Never wrap user or model text."""
+    """Marks text that a developer wrote, such as a route or an alert title. Never use it for text from a user."""
 
 
 def scrub(text: str) -> str:
@@ -75,7 +72,7 @@ def _message(record: logging.LogRecord) -> str:
         args = tuple(safe_value(a) for a in args)
     try:
         return scrub(record.msg % args)
-    except (TypeError, ValueError, KeyError):  # e.g. %d of a redacted value: keep the template, not the values
+    except (TypeError, ValueError, KeyError):  # such as %d with a redacted value
         return scrub(record.msg)
 
 
@@ -83,7 +80,7 @@ class JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         try:
             return json.dumps(self._build(record), ensure_ascii=True)
-        except Exception:  # fail closed: never fall back to the raw record
+        except Exception:  # losing one log line is better than printing it raw
             return json.dumps({"level": record.levelname, "message": "log record could not be formatted"})
 
     def _build(self, record: logging.LogRecord) -> dict:
@@ -108,12 +105,12 @@ class JsonFormatter(logging.Formatter):
 
 
 def event(logger: logging.Logger, level: int, message: str, **fields) -> None:
-    """Log one event with named fields. Field values go through the same allowlist as message arguments."""
+    """Log a message with named fields. The values are filtered like message arguments."""
     logger.log(level, message, extra={"nexus_fields": fields})
 
 
 def setup_logging(stream=None, level: int = logging.INFO) -> logging.Handler:
-    """Send every log of this process through JsonFormatter, including warnings and uncaught exceptions."""
+    """Send everything this process logs through JsonFormatter, also warnings and crashes."""
     handler = logging.StreamHandler(stream or sys.stderr)
     handler.setFormatter(JsonFormatter())
     root = logging.getLogger()
@@ -125,7 +122,7 @@ def setup_logging(stream=None, level: int = logging.INFO) -> logging.Handler:
         logger = logging.getLogger(name)
         logger.handlers.clear()
         logger.propagate = True
-    logging.getLogger("uvicorn.access").disabled = True  # it prints raw paths and queries; we log route templates
+    logging.getLogger("uvicorn.access").disabled = True  # it prints full paths and query strings
     logging.captureWarnings(True)
     crash = logging.getLogger("nexus.crash")
     sys.excepthook = lambda kind, exc, tb: crash.critical("uncaught exception", exc_info=(kind, exc, tb))

@@ -1,18 +1,9 @@
-"""Tamper-evident audit log (decision D-02; AUD-01 to 06, 10).
+"""The audit record: every event is locked to the one before it, so a later change shows.
 
-Two chains over the same events:
-- event_hash = SHA-256(canonical fields | prev_hash): anyone can recompute it, so order and completeness can be checked
-  without a secret.
-- mac = HMAC-SHA256(audit key, canonical fields | prev_mac): only we can recompute it, so someone with database access
-  alone cannot forge a consistent chain. The key lives outside the database (NEXUS_AUDIT_KEY) and carries a key_id;
-  retired keys stay available to verify old events.
-
-The canonical encoding is JSON with sorted keys, no spaces and ASCII escapes. Payload values are restricted to UUIDs,
-short codes, integers, booleans and null, so there are no floats or free text to canonicalise (RFC 8785 agrees on
-this subset). Free text, emails or secrets are refused before they reach the log (AUD-10).
-
-append() must run inside the caller's transaction, so the business change and its audit event commit together. It
-locks the chain's head row, so concurrent appends get unique, gap-free sequence numbers (AUD-06).
+Each event carries two fingerprints that also cover the previous event. One is a plain SHA-256 hash, which anybody can
+recompute. The other is an HMAC, a hash made with a secret key that the database never sees. Somebody who only has the
+database can therefore fake the first one but not the second. Do not change how an event is encoded (canonical,
+event_fields): every event stored so far would look tampered with.
 """
 import hashlib
 import hmac
@@ -25,8 +16,8 @@ from datetime import datetime, timezone
 
 from psycopg.pq import TransactionStatus
 
-GENESIS = "0" * 64
-PLATFORM_CHAIN = uuid.UUID(int=0)  # events that belong to no tenant (for example a password reset)
+GENESIS = "0" * 64  # what the first event of a chain links to
+PLATFORM_CHAIN = uuid.UUID(int=0)  # for events of no company, such as a password reset
 ACTION = re.compile(r"^[A-Z][A-Z0-9_]{1,59}$")
 TARGET_TYPE = re.compile(r"^[a-z][a-z_]{0,39}$")
 PAYLOAD_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
@@ -35,13 +26,13 @@ KEY_ID = re.compile(r"^[a-z0-9_-]{1,20}$")
 
 
 class AuditRejected(ValueError):
-    """The event was not written: a field broke the rules. Carries a code only."""
+    """The event was refused. The text is only a code, so the refused value does not leak into a log."""
 
 
 @dataclass(frozen=True)
 class AuditKeys:
     current_id: str
-    keys: dict  # key_id -> 32-byte key; includes retired keys so old events still verify
+    keys: dict  # key id -> 32 bytes. Old keys stay here, or old events could not be checked any more
 
     @property
     def current(self) -> bytes:
@@ -49,7 +40,7 @@ class AuditKeys:
 
     @classmethod
     def from_env(cls) -> "AuditKeys":
-        """NEXUS_AUDIT_KEY_ID + NEXUS_AUDIT_KEY (64 hex), and NEXUS_AUDIT_RETIRED_KEYS="id:hex,id:hex" after rotation."""
+        """After a key change the old keys move to NEXUS_AUDIT_RETIRED_KEYS, written as id:hex,id:hex."""
         current_id = os.environ.get("NEXUS_AUDIT_KEY_ID", "k1")
         keys = {current_id: os.environ.get("NEXUS_AUDIT_KEY", "")}
         for item in filter(None, os.environ.get("NEXUS_AUDIT_RETIRED_KEYS", "").split(",")):
@@ -68,11 +59,13 @@ class AuditKeys:
 
 
 def canonical(obj) -> bytes:
+    # The same data must always give the same bytes, or the hashes would not match on the next check.
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
 def clean_payload(payload) -> dict:
-    """IDs and codes only (AUD-10). Anything that could be a sentence, an email or a secret is refused."""
+    """Let through ids, short codes, whole numbers and yes/no. Nobody can delete from this record, so a name, an email
+    or a password must never get in."""
     clean = {}
     for key, value in (payload or {}).items():
         if not isinstance(key, str) or not PAYLOAD_KEY.match(key):
@@ -105,6 +98,7 @@ def event_fields(chain_id, seq, occurred_at, actor_id, action, target_type, targ
             "correlation_id": _opt(correlation_id), "payload_sha256": payload_sha256, "key_id": key_id}
 
 
+# The next two functions are the link: the fingerprint of the previous event goes into this one.
 def link_hash(fields: dict, prev_hash: str) -> str:
     return hashlib.sha256(canonical(fields) + b"|" + prev_hash.encode("ascii")).hexdigest()
 
@@ -115,7 +109,8 @@ def link_mac(key: bytes, fields: dict, prev_mac: str) -> str:
 
 def append(conn, keys: AuditKeys, chain_id: uuid.UUID, action: str, *, actor_id=None, target_type=None,
            target_id=None, correlation_id=None, payload=None) -> int:
-    """Write one event in the caller's open transaction and return its sequence number."""
+    """Add one event and return its number. Call it in the transaction that makes the change, so that both are saved
+    or neither is."""
     if conn.info.transaction_status != TransactionStatus.INTRANS:
         raise RuntimeError("audit append must run inside the business transaction")
     if not ACTION.match(action or ""):
@@ -127,6 +122,7 @@ def append(conn, keys: AuditKeys, chain_id: uuid.UUID, action: str, *, actor_id=
             raise AuditRejected("ID")
     body = clean_payload(payload)
     payload_sha256 = hashlib.sha256(canonical(body)).hexdigest()
+    # FOR UPDATE makes writers of the same chain wait for each other. Without it two events could get the same number.
     conn.execute("INSERT INTO audit_chain_heads (chain_id) VALUES (%s) ON CONFLICT (chain_id) DO NOTHING", (chain_id,))
     last_seq, prev_hash, prev_mac = conn.execute(
         "SELECT last_seq, last_hash, last_mac FROM audit_chain_heads WHERE chain_id = %s FOR UPDATE", (chain_id,)).fetchone()
@@ -153,10 +149,10 @@ class Problem:
 
 
 def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> list[Problem]:
-    """Recompute every chain (or one). An empty list means the log is intact (AUD-01).
+    """Recompute every chain, or only one, and list what does not fit. An empty list means no change was found.
 
-    keys=None checks everything except the MACs: what an outside auditor without the audit key can check. The
-    anchor comparison (audit/verifier.py) is what then stops a rewrite by someone who holds the key."""
+    With keys=None the HMAC is skipped, so an outside auditor needs no secret. This check cannot see a rewrite by
+    somebody who has the database and the key. Comparing with the signed copies can, see verifier.py."""
     args = (chain_id, chain_id)
     rows = conn.execute(
         "SELECT chain_id, seq, occurred_at, actor_id, action, target_type, target_id, correlation_id, payload, "
@@ -176,7 +172,7 @@ def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> l
              payload_sha256, row_prev_hash, event_hash, row_prev_mac, mac, key_id) = row
             if seq != expected:
                 problems.append(Problem(cid, seq, "SEQ_GAP"))
-                break  # everything after a gap is suspect; one finding per chain is enough to raise SEV1
+                break  # after a gap nothing can be compared any more
             if row_prev_hash != prev_hash or row_prev_mac != prev_mac:
                 problems.append(Problem(cid, seq, "LINK_BROKEN"))
             if hashlib.sha256(canonical(payload)).hexdigest() != payload_sha256:
@@ -187,7 +183,7 @@ def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> l
                 problems.append(Problem(cid, seq, "HASH_MISMATCH"))
             key = None if keys is None else keys.keys.get(key_id)
             if keys is None:
-                pass  # keyless mode: the MAC cannot be recomputed here
+                pass
             elif key is None:
                 problems.append(Problem(cid, seq, "UNKNOWN_KEY"))
             elif not hmac.compare_digest(link_mac(key, fields, row_prev_mac), mac):
@@ -196,5 +192,5 @@ def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> l
         head = heads.get(cid)
         last = (len(events), prev_hash, prev_mac)
         if head is None or tuple(head) != last:
-            problems.append(Problem(cid, len(events), "HEAD_MISMATCH"))  # catches a cut-off tail
+            problems.append(Problem(cid, len(events), "HEAD_MISMATCH"))  # events are missing at the end
     return problems

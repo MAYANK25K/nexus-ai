@@ -1,15 +1,13 @@
-"""The ONLY door to LangGraph checkpoints (decision D-01).
+"""The only way to save and load LangGraph checkpoints (the saved state of an agent conversation).
 
-Rules this file enforces:
-- It is the only module allowed to import the PostgreSQL saver (tested by CKPT-06).
-- Callers give a tenant and a conversation. They never give a thread ID: we build it.
-- The tenant is set for the session, the saver runs, and the connection is wiped (DISCARD ALL)
-  before it goes back to the pool, so the next caller starts with nothing.
-- Data is encrypted, and saved state may hold only IDs and codes.
+Callers name a tenant and a conversation. The thread id is built here, so no caller can ask for somebody else's thread.
+A test fails if another module imports the PostgreSQL saver. The running app does not use this store: its state is in
+the workflow_runs table. Background: decision D-01 in docs/SECURITY_DECISIONS.md.
 """
 import os
 
-# Must be set BEFORE langgraph is imported: blocks crafted object payloads when loading.
+# LangGraph reads this once, when it is first imported, so it has to stand above those imports. It stops saved data
+# from creating arbitrary Python objects when it is loaded.
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 
 import uuid
@@ -24,7 +22,7 @@ from nexus_api.secure_serde import build_serializer, validate_state
 
 
 def _reset(conn):
-    # Runs every time a connection goes back to the pool.
+    # Runs when a connection goes back to the pool. It wipes the tenant, so the next user of it starts with none.
     conn.execute("DISCARD ALL")
     conn.execute("SET search_path = checkpoints")
 
@@ -43,7 +41,7 @@ class CheckpointGateway:
             open=True,
             reset=_reset,
             configure=_configure,
-            # prepare_threshold=None: prepared statements would not survive DISCARD ALL.
+            # No prepared statements: DISCARD ALL in _reset would delete them.
             kwargs={"autocommit": True, "prepare_threshold": None, "row_factory": dict_row},
         )
 
@@ -52,7 +50,7 @@ class CheckpointGateway:
 
     @staticmethod
     def _thread_id(tenant_id, conversation_id) -> str:
-        # uuid.UUID() raises on anything that is not a real UUID, so a ":" cannot be smuggled in.
+        # uuid.UUID() refuses everything else, so nobody can smuggle in a ":" and reach another tenant.
         return f"{uuid.UUID(str(tenant_id))}:{uuid.UUID(str(conversation_id))}"
 
     @contextmanager
@@ -73,7 +71,7 @@ class CheckpointGateway:
             return saver.put(config, checkpoint, {}, dict(checkpoint["channel_versions"]))
 
     def load(self, tenant_id, conversation_id):
-        """Return the saved values as a dict, or None if there is nothing this tenant may see."""
+        """The saved values, or None. Another tenant's conversation looks exactly like a missing one."""
         with self._session(tenant_id, conversation_id) as (saver, config):
             found = saver.get_tuple(config)
         return None if found is None else found.checkpoint["channel_values"]
@@ -83,5 +81,5 @@ class CheckpointGateway:
             saver.delete_thread(config["configurable"]["thread_id"])
 
     def connection_context_for_tests(self):
-        """Used only by tests to look at a pooled connection after use."""
+        """Lets a test look at a connection after it was used."""
         return self._pool.connection()

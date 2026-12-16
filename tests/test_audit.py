@@ -1,4 +1,4 @@
-"""Phase 2, step 5: audit encoding and payload rules (AUD-10). No database."""
+"""What may go into the audit record, and how it is turned into bytes for hashing. No database needed."""
 import uuid
 from datetime import datetime, timezone
 

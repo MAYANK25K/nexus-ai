@@ -1,4 +1,4 @@
-"""Running pg_dump and pg_restore: either inside the Docker container (your laptop) or with local tools (CI)."""
+"""Run pg_dump and pg_restore, inside the database container (the default) or from this computer (CI)."""
 import os
 import shutil
 import subprocess
@@ -13,11 +13,11 @@ ROOT = Path(__file__).resolve().parent.parent
 @dataclass(frozen=True)
 class PgSettings:
     mode: str      # "docker" or "local"
-    bin_dir: str   # folder with pg_dump and pg_restore for local mode ("" = use PATH)
+    bin_dir: str   # for "local": the folder with pg_dump, or "" to search PATH
     host: str
     port: str
     user: str
-    password: str = field(repr=False)  # a traceback prints the settings; the secret stays out of it
+    password: str = field(repr=False)  # a traceback would print it
     database: str
 
     @classmethod
@@ -35,7 +35,8 @@ class PgSettings:
         return found
 
     def command(self, tool: str, *args: str) -> tuple:
-        """Return (argv, env) for a PostgreSQL client tool."""
+        """The command line and the environment for one tool. The password goes into the environment, because other
+        users of the computer can read command lines."""
         if self.mode == "docker":
             argv = ["docker", "compose", "--env-file", str(ROOT / ".env"), "-f", str(ROOT / "infra" / "docker-compose.yml"),
                     "exec", "-T", "db", tool, "-U", self.user, *args]
@@ -47,7 +48,7 @@ class PgSettings:
         argv, env = self.command(tool, *args)
         done = subprocess.run(argv, input=stdin, capture_output=True, env=env, check=False)
         if done.returncode != 0:
-            # The message names the tool and exit code only; stderr may contain data, so it is not copied.
+            # What the tool printed may contain customer data, so it stays out of the message.
             raise RuntimeError(f"{tool} failed with exit code {done.returncode}")
         return done.stdout
 

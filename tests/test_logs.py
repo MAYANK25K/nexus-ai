@@ -1,7 +1,7 @@
-"""LOG-01: canary secrets and personal data are absent from logs.
+"""No secret and no personal data in the logs.
 
-The canaries go in the places real data goes: request bodies, query strings, paths, headers, log arguments,
-library messages and exception texts. Everything the process logs is captured and searched.
+The tests put fake secrets (canaries) everywhere real data could be: requests, log arguments, library messages and
+exception texts. Then they search everything that was logged.
 """
 import ast
 import io
@@ -26,7 +26,7 @@ from ops.logs import REDACTED, JsonFormatter, Safe, event, setup_logging
 
 ROOT = Path(__file__).resolve().parents[1]
 ORIGIN = "http://127.0.0.1:8000"
-# Fake values, put together at run time so that secret scanners do not mistake this file for a leak.
+# All fake. They are put together at run time, or secret scanners would report this file.
 CANARIES = [
     "canary.person@example.com",
     "Canary-" + "Password-93!x",
@@ -40,14 +40,14 @@ CANARIES = [
 
 @pytest.fixture
 def app_env(monkeypatch):
-    """create_app reads these; nothing here connects. CI's plain test job has no .env."""
+    """create_app wants these to be set, although nothing here connects to a database."""
     for name in ("NEXUS_APP_PASSWORD", "NEXUS_AUTH_PASSWORD"):
         monkeypatch.setenv(name, os.environ.get(name, "not-used"))
 
 
 @pytest.fixture
 def logs():
-    """Real setup_logging into a buffer; the process's logging is put back afterwards."""
+    """The real logging setup, writing into a buffer. Afterwards the old setup is put back."""
     root = logging.getLogger()
     saved = (list(root.handlers), root.level, sys.excepthook, threading.excepthook,
              logging.getLogger("uvicorn.access").disabled)
@@ -75,14 +75,14 @@ def assert_clean(buffer):
 
 
 class ExplodingIdentity:
-    """A service whose failure carries personal data in the message, like a database constraint error does."""
+    """Fails with personal data in the error text, as a database error often does."""
 
     def authenticate(self, email, password):
         raise RuntimeError(f"Key (email)=({email}) already exists; password={password}")
 
 
 class OpenLimiter:
-    """The real login limiter needs the database; this test is only about logs."""
+    """The real login limiter needs a database."""
 
     def retry_after(self, kind, value):
         return 0
@@ -118,7 +118,7 @@ def test_log01_a_real_server_logs_requests_without_bodies_queries_headers_or_exc
     assert requests == [("POST", "/auth/login", 500), ("GET", "/health", 200), ("GET", "unmatched", 404),
                         ("POST", "unmatched", 403)]
     crash = [r for r in lines(logs) if r.get("error") == "RuntimeError"]
-    assert crash and any("authenticate" in frame for frame in crash[0]["frames"])  # where, not what
+    assert crash and any("authenticate" in frame for frame in crash[0]["frames"])  # it says where, not what
     assert health.headers["X-Request-ID"] in logs.getvalue()
 
 
@@ -171,7 +171,7 @@ def test_log01_uncaught_exceptions_in_main_and_threads_hide_their_text(logs):
     assert [r["error"] for r in lines(logs)] == ["RuntimeError", "RuntimeError"]
 
 
-# (label, value): the value must vanish; again assembled at run time for the scanners' sake
+# (label, value): the value must disappear. Put together at run time, like CANARIES.
 LABELLED = [
     ("pass" + "word=", "hunter2" + "-very-hidden"),
     ("tok" + "en: ", "abc123" + "def456"),
@@ -189,7 +189,7 @@ def test_log01_the_backstop_removes_secrets_even_from_text_marked_safe(logs, lab
 
 
 def test_log01_every_log_call_uses_a_fixed_template():
-    """An f-string or concatenated variable in a log message would get past the argument allowlist."""
+    """Values inside an f-string are part of the message, so the filter for arguments would never see them."""
     bad = []
     methods = {"debug", "info", "warning", "error", "exception", "critical"}
     for folder in ("apps", "ops", "db"):

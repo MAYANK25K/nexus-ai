@@ -1,4 +1,4 @@
-"""OPS-05: a synthetic alert reaches the alert channel and creates a tracked item. No real accounts needed."""
+"""Alerts reach a person, and a failed alert is never silent. Uses the fake servers in fake_alert_servers.py."""
 import pytest
 
 from fake_alert_servers import FakeGitHub, FakeSMTP

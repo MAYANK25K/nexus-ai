@@ -1,7 +1,8 @@
-"""OPS-01, OPS-02, OPS-06, OPS-07: encrypted backup, restore drill, freshness alert, no overwrite.
+"""Backups: encrypted, never overwritten, missed when they are late, and really restorable.
 
-Real PostgreSQL and the pg_dump/pg_restore tools are needed. On a laptop without them the tests skip; in CI (REQUIRE_DB=1) they must run.
-NEXUS_PG_MODE=local (CI) runs the tools directly; the default "docker" mode runs them inside the db container.
+Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=1 as in CI.
+They also need pg_dump and pg_restore: NEXUS_PG_MODE=local uses the installed tools, the default uses the ones in the
+database container.
 """
 import os
 import shutil
@@ -71,7 +72,7 @@ def test_ops01_backup_has_no_plaintext_and_needs_the_key(pg, keys, seeded, tmp_p
     path = run_backup(pg, public, tmp_path)
     blob = path.read_bytes()
     assert CANARY.encode() not in blob and b"PGDMP" not in blob
-    assert crypto.decrypt(blob, private, PASSPHRASE).startswith(b"PGDMP")  # the real dump comes back (-Fc is compressed, so no plain canary)
+    assert crypto.decrypt(blob, private, PASSPHRASE).startswith(b"PGDMP")  # PGDMP: how every such dump starts
     other_private, _ = crypto.generate_keypair("other")
     for bad in (lambda: crypto.decrypt(blob, other_private, "other"), lambda: crypto.decrypt(blob, private, "wrong-passphrase")):
         with pytest.raises(ValueError):
@@ -89,7 +90,7 @@ def test_ops02_restore_drill_passes_and_is_logged(pg, keys, seeded, tmp_path):
     out = restore_drill(pg, path, private, PASSPHRASE, log)
     assert out["ok"] and out["documents"] >= 1 and out["seconds"] >= 0
     assert path.name in log.read_text() and "PASS" in log.read_text()
-    with connect_admin() as admin:  # the scratch database must be gone
+    with connect_admin() as admin:
         left = admin.execute("SELECT count(*) FROM pg_database WHERE datname LIKE 'nexus_scratch_%'").fetchone()[0]
     assert left == 0
 
@@ -106,7 +107,7 @@ def test_ops02_drill_fails_loudly_with_the_wrong_key_and_still_cleans_up(pg, key
 
 
 def test_ops02_drill_detects_broken_row_security(pg, keys, seeded, tmp_path):
-    """Sabotage: dump a database whose RLS is not forced; the drill must refuse to pass it."""
+    """Back up a database whose row security is switched off. The drill must not pass it."""
     private, public = keys
     bad_db = "nexus_bad_" + uuid.uuid4().hex[:8]
     with connect(pg.user, pg.password, "postgres") as a:
@@ -131,7 +132,7 @@ def test_ops06_missing_empty_and_stale_backups_alert(gh, tmp_path):
     assert check_backup_freshness(tmp_path, ch, now) is False and "No backup" in gh.issues[-1]["title"]
     old = write_backup(tmp_path, b"x", now - timedelta(hours=27))
     assert check_backup_freshness(tmp_path, ch, now) is False and "stale" in gh.issues[-1]["title"]
-    write_backup(tmp_path, b"", now - timedelta(hours=1))  # a zero-byte file must not count as fresh
+    write_backup(tmp_path, b"", now - timedelta(hours=1))  # an empty file is not a backup
     assert check_backup_freshness(tmp_path, ch, now) is False and len(gh.issues) == 3
     write_backup(tmp_path, b"y", now - timedelta(hours=25, minutes=59))
     assert check_backup_freshness(tmp_path, ch, now) is True and len(gh.issues) == 3
@@ -139,7 +140,7 @@ def test_ops06_missing_empty_and_stale_backups_alert(gh, tmp_path):
 
 
 def test_ops06_failed_backup_alerts(gh, keys, tmp_path):
-    bad = PgSettings("local", str(tmp_path), "127.0.0.1", "1", "u", "p", "d")  # no pg_dump in this folder
+    bad = PgSettings("local", str(tmp_path), "127.0.0.1", "1", "u", "p", "d")  # this folder has no pg_dump
     with pytest.raises(FileNotFoundError):
         run_backup(bad, keys[1], tmp_path, AlertChannel(github_repo="o/r", github_token="t", github_api=gh.url))
     assert gh.issues and "Backup failed" in gh.issues[0]["title"]
@@ -168,7 +169,7 @@ def test_ops07_database_roles_cannot_write_files_on_the_server(env):
 
 @pytest.fixture
 def scratch_copy(env):
-    """A copy of the database that a test may damage; yields its name and drops it afterwards."""
+    """A copy of the database that a test may damage."""
     pg = PgSettings.from_env()
     name = "nexus_bad_" + uuid.uuid4().hex[:8]
     with connect(pg.user, pg.password, "postgres") as a:
@@ -185,7 +186,7 @@ def scratch_copy(env):
 
 @pytest.fixture(scope="module")
 def department_document(env):
-    """What the demo has: an approved runbook that belongs to a department."""
+    """An approved runbook that belongs to a department, as in the demo."""
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     import seed_demo
     tag = uuid.uuid4().hex[:8]

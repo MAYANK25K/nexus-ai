@@ -1,7 +1,7 @@
-"""Phase 7: signed anchors and the auditor's verifier, without a database (AUD-07, AUD-14 trust list; D-35).
+"""Signatures on the copies, and comparing them with the audit record. No database needed.
 
-The chain rows come from a small in-memory stand-in for the two audit tables, built with the real hash and MAC
-functions, so the comparison logic is tested on its own. tests/test_audit_verifier_db.py does the same on PostgreSQL.
+FakeDb below stands in for the two audit tables. It uses the real hash functions. test_audit_verifier_db.py runs the
+same checks on PostgreSQL.
 """
 import base64
 import copy
@@ -34,10 +34,10 @@ def trust(*signers):
 
 
 class FakeDb:
-    """audit_events and audit_chain_heads for chain.verify and verifier.verify_against_anchors."""
+    """Answers the queries of chain.py and verifier.py from two Python lists."""
 
     def __init__(self):
-        self.events = []  # full rows in chain.verify's column order
+        self.events = []  # full rows, in the column order of chain.verify
         self.heads = {}   # chain_id -> [last_seq, last_hash, last_mac]
 
     def append(self, cid, action="THING_DONE", keys=KEYS):
@@ -53,7 +53,7 @@ class FakeDb:
         self.heads[cid] = [seq, h, m]
 
     def rewrite(self, cid, keys=KEYS):
-        """The insider: same chain, every action changed, every hash and MAC recomputed with the REAL key."""
+        """An insider with the real key: change every event and recompute every fingerprint."""
         old = [e for e in self.events if e[0] == cid]
         self.events = [e for e in self.events if e[0] != cid]
         self.heads.pop(cid)
@@ -86,14 +86,14 @@ def run(db, records, trusted, **kw):
     return verifier.verify_against_anchors(db, [(f"r{i}", r) for i, r in enumerate(records)], trusted, **kw)
 
 
-# ---- signatures and the trust list ----------------------------------------------------------------------------
+# Signatures and the trust list
 def test_signed_record_verifies_and_carries_key_id_and_alg():
     s = new_signer()
     rec = anchor_now(FakeDb(), s)
     assert rec["signed"] is True and rec["alg"] == "ed25519" and rec["key_id"] == s.key_id
     assert s.key_id == hashlib.sha256(s.public_raw).hexdigest()[:16]
     assert signing.check_signature(rec, trust(s)) is None
-    assert "sig" not in anchor.build_record(uuid.uuid4(), AT, [])  # build_record itself stays unsigned
+    assert "sig" not in anchor.build_record(uuid.uuid4(), AT, [])
 
 
 def test_any_change_to_a_signed_record_breaks_the_signature():
@@ -111,7 +111,7 @@ def test_unknown_key_unsigned_and_wrong_alg_are_rejected():
     ours, theirs = new_signer(), new_signer()
     rec = anchor_now(FakeDb(), theirs)
     assert signing.check_signature(rec, trust(ours)) == "UNTRUSTED_KEY"
-    # relabelling the forged record with our key id does not help: the signature is checked with OUR public key
+    # claiming our key id does not help, because the signature is then checked with our public key
     assert signing.check_signature({**rec, "key_id": ours.key_id}, trust(ours)) == "BAD_SIGNATURE"
     assert signing.check_signature(anchor_now(FakeDb(), None), trust(ours)) == "UNSIGNED"
     assert signing.check_signature({**anchor_now(FakeDb(), ours), "alg": "none"}, trust(ours)) == "UNKNOWN_ALG"
@@ -147,7 +147,7 @@ def test_signer_refuses_non_ed25519_or_public_keys():
     assert "PRIVATE" not in repr(new_signer())
 
 
-# ---- the writer signs -----------------------------------------------------------------------------------------
+# The writer signs
 class ListStore:
     def __init__(self):
         self.records = []
@@ -161,9 +161,9 @@ def test_signing_store_signs_from_env_and_fails_closed_on_a_broken_key(tmp_path,
     monkeypatch.delenv("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE", raising=False)
     plain = ListStore()
     anchor.signing_store(plain).write(rec)
-    assert plain.records[0]["signed"] is False  # no key configured: unsigned, and every verifier rejects it
+    assert plain.records[0]["signed"] is False  # no key set: unsigned, and auditors refuse it
 
-    from tools_keygen import keygen  # noqa: E402  (tools/anchor_signing_key.py, imported by path below)
+    from tools_keygen import keygen  # noqa: E402  (see _keygen_module below)
     signer = keygen(tmp_path / "k", "pw")
     monkeypatch.setenv("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE", str(tmp_path / "k" / "anchor_signing_private.pem"))
     monkeypatch.setenv("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_PASSPHRASE", "pw")
@@ -179,7 +179,7 @@ def test_signing_store_signs_from_env_and_fails_closed_on_a_broken_key(tmp_path,
         store = ListStore()
         ok, attempts, got = anchor.write_with_retry(anchor.signing_store(store), rec, max_attempts=2,
                                                     sleep=lambda s: None)
-        assert (ok, got, store.records) == (False, code, [])  # nothing written unsigned by accident
+        assert (ok, got, store.records) == (False, code, [])  # and nothing was written unsigned
 
 
 def test_keygen_never_overwrites(tmp_path):
@@ -189,7 +189,7 @@ def test_keygen_never_overwrites(tmp_path):
         keygen(tmp_path, "pw")
 
 
-# ---- comparison with the anchors (AUD-07 logic) -----------------------------------------------------------------
+# Comparison with the copies
 def test_intact_chain_matches_and_newer_events_are_reported_unanchored():
     s, db, a, b = new_signer(), FakeDb(), uuid.uuid4(), uuid.uuid4()
     for _ in range(3):
@@ -210,7 +210,7 @@ def test_rewrite_with_the_real_key_passes_the_chain_check_but_not_the_anchors():
         db.append(a)
     rec = anchor_now(db, s)
     db.rewrite(a)
-    assert chain.verify(db, KEYS) == []  # the insider's rewrite is internally perfect
+    assert chain.verify(db, KEYS) == []  # the chain alone cannot tell
     rep = run(db, [rec], trust(s), keys=KEYS)
     assert [(f.seq, f.code) for f in rep.findings] == [(4, "ANCHOR_HASH_MISMATCH")]
     assert rep.exit_code == verifier.EXIT_TAMPERED
@@ -222,7 +222,7 @@ def test_cut_off_tail_and_missing_chain_are_caught():
         db.append(a)
     rec = anchor_now(db, s)
     db.events = [e for e in db.events if e[1] < 3]
-    db.heads[a] = [2, db.events[-1][11], db.events[-1][13]]  # head moved back too: the chain check alone is happy
+    db.heads[a] = [2, db.events[-1][11], db.events[-1][13]]  # the head is moved back as well
     assert chain.verify(db, KEYS) == []
     assert [f.code for f in run(db, [rec], trust(s)).findings] == ["ANCHORED_EVENT_MISSING"]
     db.events, db.heads = [], {}
@@ -234,7 +234,7 @@ def test_untrusted_anchor_is_never_used_even_if_it_matches_a_rewrite():
     db.append(a)
     genuine = anchor_now(db, ours)
     db.rewrite(a)
-    forged = anchor_now(db, forger)  # signed over the rewritten heads with the forger's own key
+    forged = anchor_now(db, forger)  # a good signature, but by the wrong person
     only_forged = run(db, [forged], trust(ours))
     assert [r.code for r in only_forged.rejected] == ["UNTRUSTED_KEY"] and only_forged.trusted_anchors == 0
     assert only_forged.exit_code == verifier.EXIT_ANCHORS
@@ -287,7 +287,7 @@ def test_cli_usage_errors_exit_1(tmp_path):
 
 @pytest.fixture(autouse=True)
 def _keygen_module(monkeypatch):
-    """Make tools/anchor_signing_key.py importable as tools_keygen (tools/ is not a package)."""
+    """tools/ is not a package, so load tools/anchor_signing_key.py by path under the name tools_keygen."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("tools_keygen", ROOT / "tools" / "anchor_signing_key.py")
     module = importlib.util.module_from_spec(spec)
@@ -311,7 +311,7 @@ def test_without_a_signing_key_anchors_are_refused_outside_a_developer_machine(t
 
     monkeypatch.setenv("NEXUS_ENV", "local")
     anchor.signing_store(Plain()).write({"n": 1})
-    assert written == [{"n": 1}]  # local development: written unsigned, with a warning
+    assert written == [{"n": 1}]  # a developer gets a warning only
     for env in ("ci", "staging", "production"):
         monkeypatch.setenv("NEXUS_ENV", env)
         with pytest.raises(anchor.AnchorWriteError) as failed:

@@ -1,4 +1,4 @@
-"""Phase 2b: audit anchor store and retry rules (AUD-12). No database."""
+"""Writing the hourly copy to a folder, and trying again when that fails. No database needed."""
 import json
 import os
 import uuid
@@ -41,7 +41,7 @@ def test_directory_store_appends_one_fsynced_json_line_per_run(tmp_path, monkeyp
     store.write(first)
     store.write(second)
     lines = (tmp_path / "anchors-2026-12-15.jsonl").read_text(encoding="ascii").splitlines()
-    assert [json.loads(x) for x in lines] == [first, second]  # appended, never overwritten
+    assert [json.loads(x) for x in lines] == [first, second]  # the second write did not replace the first
     assert len(synced) >= 2, "every write must be fsynced before it counts as anchored"
     assert store.read_all() == [first, second]
 

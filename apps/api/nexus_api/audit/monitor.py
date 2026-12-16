@@ -1,4 +1,4 @@
-"""Run the verifier and raise SEV1 on any finding (AUD-09). The alert body holds chain ids, sequence numbers and codes."""
+"""Check the audit record and alert somebody if it was changed."""
 from ops.alerts import Alert, AlertChannel
 
 from nexus_api.audit.chain import AuditKeys, Problem, verify
@@ -7,7 +7,7 @@ MAX_LISTED = 20
 
 
 def verify_and_alert(conn, keys: AuditKeys, channel: AlertChannel, chain_id=None) -> list[Problem]:
-    """Returns the problems. If there are any, a SEV1 alert is sent; AlertDeliveryError propagates, never swallowed."""
+    """Returns what was found. If the alert cannot be sent, the AlertDeliveryError goes to the caller on purpose."""
     problems = verify(conn, keys, chain_id)
     if problems:
         lines = [f"chain={p.chain_id} seq={p.seq} code={p.code}" for p in problems[:MAX_LISTED]]

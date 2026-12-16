@@ -1,7 +1,7 @@
-"""Step 3 checks: tenant isolation inside the database itself (RLS-DB and RLS-POOL).
+"""One company must never see the rows of another, even if the app forgets a WHERE.
 
-These run as the real runtime role, nexus_app, with plain SQL. If the database is not
-reachable they are skipped on your laptop; in CI (REQUIRE_DB=1) they must run.
+Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=1 as in CI.
+They log in as nexus_app, the role of the running app, and use plain SQL.
 """
 import os
 import uuid
@@ -19,9 +19,9 @@ def conn():
     try:
         run_setup()
         c = connect_app()
-        # autocommit: each `with conn.transaction()` below is then a REAL transaction, not a savepoint.
+        # With autocommit, each `with conn.transaction()` below is a real transaction and not a savepoint.
         c.autocommit = True
-    except Exception as exc:  # database not running or .env incomplete
+    except Exception as exc:
         if os.environ.get("REQUIRE_DB") == "1":
             raise
         pytest.skip(f"database not available: {exc}")
@@ -70,14 +70,14 @@ def test_tenant_sees_only_its_own_rows(conn):
 
 
 def test_missing_context_returns_no_rows(conn):
-    # RLS-POOL: a connection with no tenant context must see nothing, even though rows exist.
+    # Nobody said which tenant this is, so nothing may be visible.
     add_doc(conn, uuid.uuid4(), "exists")
     with conn.transaction():
         assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 0
 
 
 def test_context_does_not_leak_to_the_next_transaction(conn):
-    # RLS-POOL: the same pooled connection is reused; the tenant setting must not survive.
+    # Connections are reused, so the tenant of the last transaction must be forgotten.
     a = uuid.uuid4()
     add_doc(conn, a, "mine")
     assert count_visible(conn, a) == 1
@@ -115,7 +115,7 @@ def test_cannot_move_a_row_to_another_tenant(conn):
 
 
 def test_runtime_role_cannot_change_the_rules(conn):
-    # The app must not be able to switch the protection off.
+    # An attacker inside the app must not be able to switch the protection off.
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         with conn.transaction():
             conn.execute("DROP POLICY tenant_isolation ON app.documents")
@@ -128,7 +128,7 @@ def test_runtime_role_cannot_change_the_rules(conn):
 
 
 def test_admin_connection_is_only_for_setup(conn):
-    # The bootstrap superuser exists, but nothing in the runtime path uses it.
+    # Shows that connect_admin really is the superuser, so the tests above mean something.
     admin = connect_admin()
     try:
         assert admin.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()[0] is True

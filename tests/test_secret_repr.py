@@ -1,4 +1,4 @@
-"""A failing test or a crash prints objects with repr(); settings objects must not print their secrets there."""
+"""Crashes and failing tests print objects. Settings must not show their passwords and keys there."""
 import uuid
 
 import pytest
@@ -23,5 +23,5 @@ CASES = {
 @pytest.mark.parametrize("name", CASES)
 def test_settings_never_print_their_secret(name):
     obj = CASES[name]()
-    assert MARK in str(vars(obj))  # the secret really is in the object ...
-    assert MARK not in repr(obj) and MARK not in f"{obj}"  # ... and is not printed
+    assert MARK in str(vars(obj))  # the secret is in the object
+    assert MARK not in repr(obj) and MARK not in f"{obj}"  # but is not printed

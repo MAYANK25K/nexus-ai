@@ -1,6 +1,6 @@
-"""Encrypted backups (OPS-01, OPS-06, OPS-07).
+"""Encrypted backups of the database.
 
-    python -m ops.backup keygen <folder>   make a key pair; the PRIVATE key goes offline, never on this machine
+    python -m ops.backup keygen <folder>   make a key pair; move the PRIVATE key to a safe place off this computer
     python -m ops.backup run               dump, encrypt and store one backup
     python -m ops.backup check             alert if the newest backup is missing or older than 26 hours
 """
@@ -18,7 +18,7 @@ from ops.alerts import Alert, AlertChannel
 from ops.pg import ROOT, PgSettings
 
 NAME = re.compile(r"^nexus-(\d{8}T\d{6}Z)\.dump\.enc$")
-MAX_AGE = timedelta(hours=26)
+MAX_AGE = timedelta(hours=26)  # one backup a day, plus two hours of slack
 
 
 def backup_dir() -> Path:
@@ -27,10 +27,10 @@ def backup_dir() -> Path:
 
 
 def write_backup(directory: Path, data: bytes, now: datetime) -> Path:
-    """Create a NEW file, never overwrite one (mode "xb"), and make it read-only. There is no delete function."""
+    """Store one backup. An existing file is never overwritten, and nothing here deletes old backups."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"nexus-{now.strftime('%Y%m%dT%H%M%SZ')}.dump.enc"
-    with open(path, "xb") as f:  # FileExistsError if it already exists
+    with open(path, "xb") as f:  # x: fail if the file exists
         f.write(data)
     os.chmod(path, stat.S_IREAD)
     return path
@@ -47,7 +47,7 @@ def run_backup(pg: PgSettings, public_pem: bytes, directory: Path, channel=None,
 
 
 def newest_backup(directory: Path):
-    """Return (path, timestamp) of the newest well-formed backup file, or None."""
+    """(time, path) of the newest backup, or None. The time is the one in the file name."""
     found = []
     for p in directory.glob("nexus-*.dump.enc") if directory.exists() else []:
         m = NAME.match(p.name)
@@ -57,7 +57,7 @@ def newest_backup(directory: Path):
 
 
 def check_backup_freshness(directory: Path, channel, now=None) -> bool:
-    """OPS-06: True if fine; otherwise raises a SEV2 alert and returns False."""
+    """True if the newest backup is recent enough. Otherwise sends an alert and returns False."""
     now = now or datetime.now(timezone.utc)
     newest = newest_backup(directory)
     if newest is None:
