@@ -36,10 +36,12 @@ async function once<T>(method: string, path: string, body?: unknown): Promise<T>
     throw new ApiError('OFFLINE', 0)
   }
   const isJson = (response.headers.get('content-type') ?? '').startsWith('application/json')
-  const data = isJson ? await response.json() : undefined
+  const data = isJson ? await response.json().catch(() => undefined) : undefined
   if (data && typeof data.csrf_token === 'string') csrf = data.csrf_token
   if (!response.ok) {
-    throw new ApiError(data?.code ?? 'INPUT_INVALID', response.status, Number(response.headers.get('retry-after') ?? 0), data ?? {})
+    // An error page from a proxy has no code. A server fault must not read like a mistake in the form.
+    const code = data?.code ?? (response.status >= 500 ? 'SERVER_ERROR' : 'INPUT_INVALID')
+    throw new ApiError(code, response.status, Number(response.headers.get('retry-after') ?? 0), data ?? {})
   }
   return data as T
 }
@@ -84,6 +86,7 @@ const MESSAGES: Record<string, string> = {
   TOOL_TIMEOUT: 'The service check took too long.',
   RESET_PENDING: 'A reset is already running for this person.',
   INPUT_INVALID: 'Something in the form is not valid. Check it and try again.',
+  SERVER_ERROR: 'The server had a problem. Check the state before trying again.',
 }
 
 export function explain(error: unknown): string {

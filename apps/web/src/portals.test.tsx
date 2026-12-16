@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { call, whenSignedOut } from './api'
+import { call, explain, whenSignedOut } from './api'
 import { App } from './App'
 import Help, { split } from './portals/Help'
 import Approvals from './portals/Approvals'
@@ -180,6 +180,16 @@ test('a change is never sent twice, a read is tried once more with the new sessi
   answers['GET /y'] = () => { const r = first ? reply(401, { code: 'SESSION_INVALID' }) : { ok: 1 }; first = false; return r }
   expect(await call('GET', '/y')).toEqual({ ok: 1 })
   expect(out).toHaveBeenCalledTimes(1)
+})
+
+test('an error page from a proxy is a server problem, not a mistake in the form', async () => {
+  vi.stubGlobal('fetch', async () => new Response('<html>Bad gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }))
+  const wrong = await call('POST', '/x', {}).catch((e) => e)
+  expect(wrong).toMatchObject({ code: 'SERVER_ERROR', status: 502 })
+  expect(explain(wrong)).toContain('server had a problem')
+  // a body that says it is JSON but is empty must not become an unexplained crash either
+  vi.stubGlobal('fetch', async () => new Response('', { status: 400, headers: { 'content-type': 'application/json' } }))
+  expect(await call('POST', '/x', {}).catch((e) => e)).toMatchObject({ code: 'INPUT_INVALID', status: 400 })
 })
 
 test('a manager sees no portal before the sign-in code, an employee needs none', async () => {
