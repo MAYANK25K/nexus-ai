@@ -80,11 +80,12 @@ class KnowledgeService:
             with self.conn.transaction():
                 scope(self.conn, tenant_id, actor_id)
                 require(self.conn, tenant_id, actor_id, "department.manage")
-                self.conn.execute(
+                added = self.conn.execute(
                     "INSERT INTO department_members (tenant_id, department_id, user_id) VALUES (%s, %s, %s) "
-                    "ON CONFLICT DO NOTHING", (tenant_id, department_id, user_id))
-                self._audit(tenant_id, "DEPARTMENT_MEMBER_ADDED", actor_id, "user", user_id,
-                            {"department_id": department_id})
+                    "ON CONFLICT DO NOTHING", (tenant_id, department_id, user_id)).rowcount
+                if added:  # the record must not claim a change when the person already was a member
+                    self._audit(tenant_id, "DEPARTMENT_MEMBER_ADDED", actor_id, "user", user_id,
+                                {"department_id": department_id})
         except psycopg.errors.ForeignKeyViolation:
             raise KnowledgeError("NOT_FOUND") from None  # unknown department or a user outside the tenant
 

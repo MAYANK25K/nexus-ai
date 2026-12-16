@@ -316,6 +316,13 @@ def test_approvals_and_changes_are_audited_with_ids_only(org, keys):
     assert chain_ok(keys, org.a) and chain_ok(keys, org.b)
 
 
+def test_adding_a_member_twice_is_recorded_once(org):
+    before = len(events(org.a, "DEPARTMENT_MEMBER_ADDED"))
+    org.svc.add_department_member(org.a, org.admin1, org.ops, org.no_dept)
+    org.svc.add_department_member(org.a, org.admin1, org.ops, org.no_dept)
+    assert len(events(org.a, "DEPARTMENT_MEMBER_ADDED")) == before + 1
+
+
 def test_seeded_runbook_is_approved_searchable_and_idempotent(conn, keys):
     tenant = _tenant()
     approver, operator, outsider = new_user(tenant, "ORG_ADMIN"), new_user(tenant, "IT_OPERATOR"), new_user(tenant, "EMPLOYEE")
