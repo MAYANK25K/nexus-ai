@@ -5,7 +5,7 @@ services:
   db:
     # PostgreSQL 16 with the pgvector extension (for document search in Phase 3).
     # Pinned by digest so the image cannot change underneath us. Refreshed monthly (docs/OPERATIONAL_SECURITY.md).
-    image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: nexus_admin
       # No default on purpose: Compose stops with a clear message if .env has no password.
