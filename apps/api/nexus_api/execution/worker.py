@@ -216,6 +216,7 @@ class Reconciler(TenantStore):
         self._claim_password = claim_password or os.environ["NEXUS_JOB_CLAIM_PASSWORD"]
         self._grace = float(grace_seconds)
         self._batch = int(batch)
+        self._reported: set[uuid.UUID] = set()  # already written down as "cannot tell"
 
     def _list(self, sql: str, args: tuple) -> list[tuple[uuid.UUID, uuid.UUID]]:
         with connect("nexus_job_claim", self._claim_password) as c:
@@ -261,8 +262,12 @@ class Reconciler(TenantStore):
                             "NOT_DONE": ("FAILED", "RECONCILED_NOT_DONE"),
                             "UNHEALTHY": ("FAILED", "RECONCILED_UNHEALTHY")}.get(verdict, ("UNKNOWN", "INCONCLUSIVE"))
             with self._tenant_tx(tid) as c:
-                if status == "UNKNOWN":  # only a person can settle this one
-                    self._audit(c, tid, "EXECUTION_RECONCILE_INCONCLUSIVE", eid, code=code)
+                if status == "UNKNOWN":
+                    # Only a person can settle this one. We keep looking every 30 seconds, but say so only once, or a
+                    # single stuck execution would add 2880 events a day to the audit log.
+                    if eid not in self._reported:
+                        self._audit(c, tid, "EXECUTION_RECONCILE_INCONCLUSIVE", eid, code=code)
+                        self._reported.add(eid)
                 elif c.execute(RESOLVE_UNKNOWN, (status, code, eid)).fetchone():
                     self._audit(c, tid, "EXECUTION_RECONCILED", eid, code=code, status=status)
                 else:

@@ -319,7 +319,11 @@ def test_apr09_reconciler_that_cannot_tell_leaves_it_to_a_person(apr, exs, org, 
     rec._executor.reconcile = lambda action, before: None
     assert dict(rec.reconcile())[e.id] == "UNKNOWN"
     assert execution(e.id)[0] == "UNKNOWN" and restarts(server) == 1
-    assert ("EXECUTION_RECONCILE_INCONCLUSIVE", {"code": "INCONCLUSIVE"}) in events(tenant, e.id)
+    for _ in range(3):  # it keeps asking, but does not fill the audit log with the same sentence
+        assert dict(rec.reconcile())[e.id] == "UNKNOWN"
+    assert events(tenant, e.id).count(("EXECUTION_RECONCILE_INCONCLUSIVE", {"code": "INCONCLUSIVE"})) == 1
+    rec._executor.reconcile = lambda action, before: "DONE"  # the service can be asked again
+    assert dict(rec.reconcile())[e.id] == "SUCCEEDED"
 
 
 def test_apr09_unhealthy_after_restart_reconciles_to_failed(apr, exs, org, tenant, queue, server):  # noqa: F811
