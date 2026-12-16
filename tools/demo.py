@@ -37,6 +37,7 @@ PASSWORDS = ("POSTGRES_PASSWORD", "NEXUS_APP_PASSWORD", "NEXUS_CHECKPOINT_PASSWO
 HEX_KEYS = ("NEXUS_AUDIT_KEY", "NEXUS_MFA_KEY", "NEXUS_CSRF_KEY", "NEXUS_LANGSMITH_PSEUDONYM_KEY")
 FOLDERS = {"NEXUS_AUDIT_ANCHOR_DIR": "anchors", "NEXUS_UPLOAD_DIR": "uploads_quarantine", "NEXUS_BACKUP_DIR": "backups"}
 SIGNING_KEY = "NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE"
+DEMO_PORT = "5434"
 WEB_PORT = 8000  # fixed in nexus_api.web.__main__
 NOT_SET_UP = "The demo is not set up yet. Run this first:  python tools/demo.py setup"
 
@@ -75,11 +76,12 @@ def fill_env(path: Path = ENV_FILE, template: Path = ROOT / ".env.example", valu
 
 def isolate() -> None:
     """Send every command to the demo's own database and anchor folder, whatever .env says for development."""
-    os.environ["COMPOSE_PROJECT_NAME"] = "nexus-demo"
-    port = os.environ.get("NEXUS_DEMO_PORT") or "5434"
+    port = os.environ.get("NEXUS_DEMO_PORT") or DEMO_PORT
     if not port.isdigit():
         raise SystemExit(f"NEXUS_DEMO_PORT must be a number such as 5440, not '{port}'.")
     os.environ["POSTGRES_PORT"] = port
+    # Another port means another database, so a second copy of the project on this computer keeps its own data.
+    os.environ["COMPOSE_PROJECT_NAME"] = "nexus-demo" if port == DEMO_PORT else f"nexus-demo-{port}"
     os.environ["NEXUS_AUDIT_ANCHOR_DIR"] = (ROOT / "anchors" / "demo").as_posix()
 
 

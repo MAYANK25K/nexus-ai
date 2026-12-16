@@ -305,3 +305,13 @@ def test_start_says_whether_tracing_is_on_and_never_shows_the_key(no_ai_settings
                       NEXUS_LANGSMITH_PSEUDONYM_KEY="00" * 32)
     assert demo.tracing_status().startswith("Tracing: on (redacted_content")
     assert "made-up" not in demo.tracing_status()
+
+
+def test_another_port_is_another_database_and_never_the_usual_one(monkeypatch):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    os.environ.pop("NEXUS_DEMO_PORT", None)
+    demo.isolate()
+    assert (os.environ["POSTGRES_PORT"], os.environ["COMPOSE_PROJECT_NAME"]) == ("5434", "nexus-demo")
+    os.environ["NEXUS_DEMO_PORT"] = "5440"
+    demo.isolate()
+    assert (os.environ["POSTGRES_PORT"], os.environ["COMPOSE_PROJECT_NAME"]) == ("5440", "nexus-demo-5440")
