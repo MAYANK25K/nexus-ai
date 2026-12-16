@@ -66,37 +66,35 @@ def run() -> None:
         conn.execute("ALTER ROLE nexus_job_claim SET search_path = app")
         conn.execute("CREATE SCHEMA IF NOT EXISTS checkpoints AUTHORIZATION nexus_owner")
         conn.execute("ALTER ROLE nexus_checkpoint SET search_path = checkpoints")
-        apply_sql(conn, "001_documents.sql")
-        create_checkpoint_tables()  # 002 changes these tables, so they must exist first
-        apply_sql(conn, "002_checkpoints_security.sql")
-        apply_sql(conn, "003_jobs.sql")
-        apply_sql(conn, "004_identity.sql")
-        apply_sql(conn, "005_sessions.sql")
-        apply_sql(conn, "006_mfa.sql")
-        apply_sql(conn, "007_auth_attempts.sql")
-        apply_sql(conn, "008_audit.sql")
-        apply_sql(conn, "009_mfa_reset.sql")
-        apply_sql(conn, "010_tool_calls.sql")
-        apply_sql(conn, "011_approvals.sql")
-        apply_sql(conn, "012_audit_anchor.sql")
-        apply_sql(conn, "013_document_files.sql")
-        apply_sql(conn, "014_executions.sql")
-        # Only a superuser may create pgvector. It goes into schema app, because that is where our roles look.
-        conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA app")
-        # If the database already had the extension elsewhere, the line above did nothing. Then move it.
-        if conn.execute("SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
-                        "WHERE e.extname = 'vector'").fetchone()[0] != "app":
-            conn.execute("ALTER EXTENSION vector SET SCHEMA app")
-        apply_sql(conn, "015_knowledge.sql")
-        apply_sql(conn, "016_workflow_runs.sql")
-        apply_sql(conn, "017_approval_expiry_sweep.sql")
-        apply_sql(conn, "019_run_budgets.sql")
-        apply_sql(conn, "020_run_spend.sql")
+        for path in migration_files():
+            if path.name == "002_checkpoints_security.sql":
+                create_checkpoint_tables()  # 002 changes these tables, so they must exist first
+            if path.name == "015_knowledge.sql":
+                create_vector_extension(conn)
+            apply_sql(conn, path)
 
 
-def apply_sql(conn, name: str) -> None:
+def migration_files() -> list[Path]:
+    """Every .sql file in db/migrations, in the order of its number. A new file needs no entry anywhere.
+
+    Each file runs on every setup, so write it in a way that can be repeated (IF NOT EXISTS, DROP POLICY IF EXISTS).
+    There is no 018: the number was reserved and then not needed.
+    """
+    return sorted(MIGRATIONS.glob("*.sql"))
+
+
+def create_vector_extension(conn) -> None:
+    # Only a superuser may create pgvector. It goes into schema app, because that is where our roles look.
+    conn.execute("CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA app")
+    # If the database already had the extension elsewhere, the line above did nothing. Then move it.
+    if conn.execute("SELECT n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace "
+                    "WHERE e.extname = 'vector'").fetchone()[0] != "app":
+        conn.execute("ALTER EXTENSION vector SET SCHEMA app")
+
+
+def apply_sql(conn, path: Path) -> None:
     conn.execute("SET ROLE nexus_owner")
-    conn.execute((MIGRATIONS / name).read_text(encoding="utf-8"))
+    conn.execute(path.read_text(encoding="utf-8"))
     conn.execute("RESET ROLE")
 
 

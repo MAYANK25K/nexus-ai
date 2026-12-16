@@ -4,13 +4,20 @@ Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=
 They log in as nexus_app, the role of the running app, and use plain SQL.
 """
 import os
+import re
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
 import psycopg
 import pytest
 
-from db.conn import connect_admin, connect_app, load_env
+from db.conn import connect, connect_admin, connect_app, load_env
+from db.setup import migration_files
 from db.setup import run as run_setup
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(scope="module")
@@ -134,3 +141,38 @@ def test_admin_connection_is_only_for_setup(conn):
         assert admin.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()[0] is True
     finally:
         admin.close()
+
+
+def test_setup_applies_every_migration_on_an_empty_database_and_can_run_again(conn):
+    """021 once lay in the folder and was never applied, and nobody noticed. So compare what the files create with what
+    is really there."""
+    files = sorted((ROOT / "db" / "migrations").glob("*.sql"))
+    wanted = set()
+    for path in files:
+        sql = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))
+        wanted |= {name.split(".")[-1] for name in
+                   re.findall(r"CREATE (?:TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS ([\w.]+)", sql)}
+    assert {"documents", "audit_events_target"} <= wanted
+    name = f"nexus_fresh_{uuid.uuid4().hex[:8]}"
+    with connect_admin() as a:
+        a.autocommit = True
+        a.execute(f"CREATE DATABASE {name}")  # our own random name
+    try:
+        for _ in range(2):
+            r = subprocess.run([sys.executable, "-m", "db.setup"], env=dict(os.environ, POSTGRES_DB=name), cwd=ROOT,
+                               capture_output=True, text=True, timeout=120)
+            assert r.returncode == 0, r.stderr[-800:]
+        with connect(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"], name) as c:
+            there = {row[0] for row in c.execute("SELECT c.relname FROM pg_class c JOIN pg_namespace n "
+                                                 "ON n.oid = c.relnamespace WHERE n.nspname = 'app'")}
+        assert wanted - there == set()
+    finally:
+        with connect_admin() as a:
+            a.autocommit = True
+            a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
+def test_every_migration_file_has_its_own_number():
+    names = [p.name for p in migration_files()]
+    assert all(re.fullmatch(r"\d{3}_[a-z0-9_]+\.sql", n) for n in names)
+    assert len({n[:3] for n in names}) == len(names), "two files with one number have no clear order"
