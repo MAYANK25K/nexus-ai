@@ -109,7 +109,7 @@ def main(argv=None) -> int:
     print(f"tenant_id={out['tenant_id']}")
     for local, acc in out["accounts"].items():
         secret = acc["password"] if acc["password"] else "(existing account, password unchanged)"
-        print(f"{acc['role']:<12} {acc['email']:<32} user_id={acc['user_id']} password={secret}")
+        print(f"{acc['role']:<12} {acc['email']:<32} password={secret}")
     print(" ".join(f"{k}={v}" for k, v in out["runbook"].items()))
     print("Every account enrols TOTP at its first sign-in. These are demo accounts only: never reuse the passwords.")
     return 0

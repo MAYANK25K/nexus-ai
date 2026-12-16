@@ -315,3 +315,30 @@ def test_another_port_is_another_database_and_never_the_usual_one(monkeypatch):
     os.environ["NEXUS_DEMO_PORT"] = "5440"
     demo.isolate()
     assert (os.environ["POSTGRES_PORT"], os.environ["COMPOSE_PROJECT_NAME"]) == ("5440", "nexus-demo-5440")
+
+
+@pytest.mark.parametrize("website_fails", [False, True])
+def test_the_passwords_come_last_and_also_when_the_website_cannot_be_built(monkeypatch, tmp_path, website_fails):
+    monkeypatch.setattr(os, "environ", os.environ.copy())
+    for name in demo.FOLDERS:
+        os.environ[name] = str(tmp_path / name)
+    for name in ("need_docker", "fill_env", "load", "make_signing_key", "start_database"):
+        monkeypatch.setattr(demo, name, lambda *a, **kw: [])
+    os.environ["COMPOSE_PROJECT_NAME"] = "nexus-demo"
+    steps = []
+    monkeypatch.setattr(demo, "run", lambda *argv, what="", hint="": steps.append(what))
+
+    def build():
+        steps.append("website")
+        if website_fails:
+            raise SystemExit("The website could not be built")
+        return True
+    monkeypatch.setattr(demo, "build_portals", build)
+    monkeypatch.setattr(sys.stdout, "reconfigure", lambda **kw: None, raising=False)
+    if website_fails:
+        with pytest.raises(SystemExit) as gone:
+            demo.setup()
+        assert "could not be built" in say(gone)
+    else:
+        demo.setup()
+    assert steps == ["creating the tables", "website", "creating the demo accounts"]

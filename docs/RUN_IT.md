@@ -104,10 +104,12 @@ about a "new release of pip" is fine.
 .\.venv\Scripts\python tools/demo.py setup
 ```
 
-It goes from `[1/6]` to `[6/6]` by itself. It makes new secret passwords for your copy, starts the database, and builds the
-website.
+It goes from `[1/6]` to `[6/6]` by itself, in two to five minutes. It makes new secret passwords for your copy, starts the
+database, and builds the website. Yellow lines that begin with `npm warn` are fine.
 
-**Step 10. Write down the five passwords.** After `[4/6]` you see five lines, one for each person. Each one ends with
+> When NEXUS prints a command that starts with `python`, always type `.\.venv\Scripts\python` instead.
+
+**Step 10. Write down the five passwords.** Just above `[6/6]` you see five lines, one for each person. Each one ends with
 `password=` and a long password. Copy all five lines into a text file now. They are shown only this one time.
 
 > Lost them? Run `.\.venv\Scripts\python tools/demo.py passwords`. It makes five new ones.

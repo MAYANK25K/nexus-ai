@@ -199,13 +199,20 @@ def setup() -> None:
     run(sys.executable, "-m", "db.setup", what="creating the tables",
         hint="If it says 'password authentication failed', an older demo database is still there from before you "
              "deleted .env. To start again from nothing (this deletes the demo data):  docker compose --env-file .env "
-             "-p nexus-demo -f infra/docker-compose.yml down -v   and then run setup again.")
+             f"-p {os.environ['COMPOSE_PROJECT_NAME']} -f infra/docker-compose.yml down -v   and then run setup again.")
     print("[4/6] tables and roles ready")
+    failed = None
+    try:
+        print("[5/6] website built" if build_portals() else
+              "[5/6] Node.js was not found, so only the plain pages at /ui/login will work. Install Node.js 22 or newer "
+              "and run setup again for the full website")
+    except SystemExit as exc:
+        failed = exc  # the accounts are still worth having: the plain pages work without the website
+    # Last on purpose: the passwords are shown only once, and the long output of npm would push them off the screen.
     run(sys.executable, str(ROOT / "tools" / "seed_demo.py"), what="creating the demo accounts")
-    print("[5/6] demo accounts ready")
-    print("[6/6] website built" if build_portals() else
-          "[6/6] Node.js was not found, so only the plain pages at /ui/login will work. Install Node.js 22 or newer "
-          "and run setup again for the full website")
+    print("[6/6] demo accounts ready. Write the passwords above down now, they are shown only once")
+    if failed:
+        raise failed
     print("Now run:  python tools/demo.py start")
     print("Lost the passwords? python tools/demo.py passwords")
 
