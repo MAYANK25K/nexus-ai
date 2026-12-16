@@ -69,7 +69,7 @@ class ExecutionWorker(TenantStore):
                  lease_seconds: float = DEFAULT_LEASE_SECONDS,
                  pause_retry_seconds: float = DEFAULT_PAUSE_RETRY_SECONDS):
         super().__init__(app_password, audit_keys)
-        if not WORKER_ID.match(worker_id or ""):
+        if not WORKER_ID.fullmatch(worker_id or ""):
             raise ValueError("worker_id must be 1 to 64 of A-Z a-z 0-9 _ . : -")
         if lease_seconds <= 2 * executor.timeout_seconds:
             raise ValueError("lease_seconds must exceed dispatch plus verify timeouts")  # or a live run looks dead

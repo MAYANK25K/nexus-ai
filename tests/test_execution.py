@@ -133,6 +133,8 @@ def test_worker_refuses_a_lease_shorter_than_its_timeouts():
         worker.ExecutionWorker(None, None, e, "w1", app_password="x", lease_seconds=100)
     with pytest.raises(ValueError):
         worker.ExecutionWorker(None, None, e, "bad id!", app_password="x", lease_seconds=500)
+    with pytest.raises(ValueError):
+        worker.ExecutionWorker(None, None, e, "w1\n", app_password="x", lease_seconds=500)
 
 
 def test_transition_table_matches_the_database_trigger():

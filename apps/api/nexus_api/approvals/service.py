@@ -31,11 +31,15 @@ MAX_DEPTH = 8
 # Put in front of everything we hash here, so this hash can never be mistaken for one made for another purpose.
 HASH_DOMAIN = b"nexus-approval-v1|"
 
+# Use these with fullmatch(). With match(), "$" also accepts a line break at the end of the text.
 TOOL = re.compile(r"^[a-z][a-z0-9_.-]{0,79}$")
 TOOL_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}$")
 TARGET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,199}$")
 ARG_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+# jsonb cannot store these: the NUL character and half of a surrogate pair.
+UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+MAX_INT = 2**53 - 1  # a browser rounds bigger numbers, so the approver would see another number than the one we hash
 REQUIRED_KEYS = frozenset({"tool", "args", "environment", "target_id", "risk"})
 OPTIONAL_KEYS = frozenset({"tool_version"})
 
@@ -66,10 +70,14 @@ class Approval:
 def _check_value(value, depth: int) -> None:
     if depth > MAX_DEPTH:
         raise ApprovalError("ACTION_INVALID")
-    if value is None or isinstance(value, bool | int):
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        if abs(value) > MAX_INT:
+            raise ApprovalError("ACTION_INVALID")
         return
     if isinstance(value, str):
-        if "\x00" in value:  # jsonb cannot store it, so the stored action would differ from the hashed one
+        if UNSTORABLE.search(value):
             raise ApprovalError("ACTION_INVALID")
         return
     if isinstance(value, list):
@@ -78,7 +86,7 @@ def _check_value(value, depth: int) -> None:
         return
     if isinstance(value, dict):
         for key, item in value.items():
-            if not isinstance(key, str) or not ARG_KEY.match(key):
+            if not isinstance(key, str) or not ARG_KEY.fullmatch(key):
                 raise ApprovalError("ACTION_INVALID")
             _check_value(item, depth + 1)
         return
@@ -90,14 +98,14 @@ def validate_action(action) -> dict:
     """Return the action unchanged, or raise ACTION_INVALID. Nothing is repaired: what we check is what we hash."""
     if not isinstance(action, dict) or not REQUIRED_KEYS <= set(action) or set(action) - REQUIRED_KEYS - OPTIONAL_KEYS:
         raise ApprovalError("ACTION_INVALID")
-    if not isinstance(action["tool"], str) or not TOOL.match(action["tool"]):
+    if not isinstance(action["tool"], str) or not TOOL.fullmatch(action["tool"]):
         raise ApprovalError("ACTION_INVALID")
     if "tool_version" in action and not (isinstance(action["tool_version"], str)
-                                         and TOOL_VERSION.match(action["tool_version"])):
+                                         and TOOL_VERSION.fullmatch(action["tool_version"])):
         raise ApprovalError("ACTION_INVALID")
-    if action["environment"] not in DECIDE_PERMISSION or action["risk"] not in RISKS:
+    if action["environment"] not in tuple(DECIDE_PERMISSION) or action["risk"] not in RISKS:
         raise ApprovalError("ACTION_INVALID")
-    if not isinstance(action["target_id"], str) or not TARGET.match(action["target_id"]):
+    if not isinstance(action["target_id"], str) or not TARGET.fullmatch(action["target_id"]):
         raise ApprovalError("ACTION_INVALID")
     if not isinstance(action["args"], dict):
         raise ApprovalError("ACTION_INVALID")
@@ -116,7 +124,7 @@ def action_hash(tenant_id: uuid.UUID, approval_id: uuid.UUID, expires_at: dateti
 
 
 def same_hash(a: str, b: str) -> bool:
-    return isinstance(a, str) and isinstance(b, str) and bool(SHA256_HEX.match(a)) and hmac.compare_digest(a, b)
+    return isinstance(a, str) and isinstance(b, str) and bool(SHA256_HEX.fullmatch(a)) and hmac.compare_digest(a, b)
 
 
 def _as_uuid(value) -> uuid.UUID | None:
