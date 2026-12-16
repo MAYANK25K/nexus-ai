@@ -1,5 +1,7 @@
 """tools/demo.py: setting up .env must never change a value the owner set and never show a secret."""
 import ast
+import io
+import json
 import os
 import sys
 from pathlib import Path
@@ -260,3 +262,46 @@ def test_seed_demo_explains_a_missing_setting_and_an_unreachable_database(monkey
     assert seed_demo.main([]) == 2
     err = capsys.readouterr().err
     assert "Cannot reach the database" in err and "Docker Desktop" in err and "refused" not in err
+
+
+@pytest.fixture
+def no_ai_settings(monkeypatch):
+    monkeypatch.setattr(os, "environ", {k: v for k, v in os.environ.items()
+                                        if not k.startswith(("NEXUS_LLM", "NEXUS_OLLAMA", "NEXUS_CHAT", "NEXUS_LANGSMITH"))
+                                        and k != "NEXUS_ENV"})
+
+
+def test_start_says_which_ai_answers(no_ai_settings, monkeypatch):
+    assert "simple rules" in demo.ai_status()
+    os.environ.update(NEXUS_LLM="ollama", NEXUS_OLLAMA_URL="http://127.0.0.1:11434", NEXUS_CHAT_MODEL="llama3.1:8b")
+    asked = []
+
+    def ollama(names):
+        def urlopen(url, timeout):
+            asked.append(url)
+            return io.BytesIO(json.dumps({"models": [{"name": n} for n in names]}).encode())
+        return urlopen
+    monkeypatch.setattr(demo.urllib.request, "urlopen", ollama(["llama3.1:8b"]))
+    assert demo.ai_status() == "AI: llama3.1:8b on Ollama"
+    assert asked == ["http://127.0.0.1:11434/api/tags"]
+    monkeypatch.setattr(demo.urllib.request, "urlopen", ollama(["mistral:latest"]))
+    assert "ollama pull llama3.1:8b" in demo.ai_status()
+    monkeypatch.setattr(demo.urllib.request, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(OSError("refused")))
+    assert "does not answer" in demo.ai_status()
+
+
+def test_a_half_filled_ai_setting_is_explained(no_ai_settings):
+    os.environ["NEXUS_LLM"] = "ollama"
+    with pytest.raises(SystemExit) as gone:
+        demo.ai_status()
+    assert "NEXUS_CHAT_MODEL" in say(gone)
+
+
+def test_start_says_whether_tracing_is_on_and_never_shows_the_key(no_ai_settings):
+    assert demo.tracing_status() == "Tracing: off"
+    os.environ["NEXUS_LANGSMITH_API_KEY"] = "a-made-up-key"
+    assert "although there is a LangSmith key" in demo.tracing_status()
+    os.environ.update(NEXUS_ENV="staging", NEXUS_LANGSMITH_SAMPLING="1.0", NEXUS_LANGSMITH_POLICY="redacted_content",
+                      NEXUS_LANGSMITH_PSEUDONYM_KEY="00" * 32)
+    assert demo.tracing_status().startswith("Tracing: on (redacted_content")
+    assert "made-up" not in demo.tracing_status()

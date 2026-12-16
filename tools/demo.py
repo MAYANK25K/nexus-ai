@@ -13,12 +13,14 @@ never prints a secret. The demo account passwords are printed once. Everything s
 The demo has its own database (Docker project "nexus-demo", port 5434) and its own anchor folder, so it never mixes
 with a development or test database. To use another port, set NEXUS_DEMO_PORT before every command.
 """
+import json
 import os
 import secrets
 import shutil
 import socket
 import subprocess  # nosec B404
 import sys
+import urllib.request
 from pathlib import Path
 
 if sys.version_info < (3, 11):  # the code below uses newer syntax and would fail with a confusing TypeError
@@ -32,8 +34,7 @@ ENV_FILE = ROOT / ".env"
 WEB_ORIGIN = "http://127.0.0.1:8000"
 PASSWORDS = ("POSTGRES_PASSWORD", "NEXUS_APP_PASSWORD", "NEXUS_CHECKPOINT_PASSWORD", "NEXUS_JOB_CLAIM_PASSWORD",
              "NEXUS_AUTH_PASSWORD", "NEXUS_AUDIT_VERIFY_PASSWORD", "NEXUS_AUDIT_ANCHOR_SIGNING_KEY_PASSPHRASE")
-HEX_KEYS = ("NEXUS_CHECKPOINT_KEY", "NEXUS_AUDIT_KEY", "NEXUS_MFA_KEY", "NEXUS_CSRF_KEY",
-            "NEXUS_LANGSMITH_PSEUDONYM_KEY")
+HEX_KEYS = ("NEXUS_AUDIT_KEY", "NEXUS_MFA_KEY", "NEXUS_CSRF_KEY", "NEXUS_LANGSMITH_PSEUDONYM_KEY")
 FOLDERS = {"NEXUS_AUDIT_ANCHOR_DIR": "anchors", "NEXUS_UPLOAD_DIR": "uploads_quarantine", "NEXUS_BACKUP_DIR": "backups"}
 SIGNING_KEY = "NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE"
 WEB_PORT = 8000  # fixed in nexus_api.web.__main__
@@ -215,6 +216,36 @@ def make_signing_key() -> None:
     keygen(key_file.parent, os.environ["NEXUS_AUDIT_ANCHOR_SIGNING_KEY_PASSPHRASE"])
 
 
+def ai_status() -> str:
+    """One line that says which AI will answer, so that a setting with a typing mistake is noticed right away."""
+    from nexus_api.workflow.llm import OllamaChat, llm_from_env
+    try:
+        model = llm_from_env()
+    except ValueError as exc:
+        raise SystemExit(f"The AI settings in .env are not right: {exc}") from None
+    if not isinstance(model, OllamaChat):
+        return "AI: simple rules play its part (no real model)"
+    try:
+        tags = os.environ["NEXUS_OLLAMA_URL"].strip().rstrip("/") + "/api/tags"  # OllamaChat has checked that it is http
+        with urllib.request.urlopen(tags, timeout=5) as answer:  # nosec B310
+            names = [m["name"] for m in json.load(answer)["models"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"AI: {model.model} on Ollama, but Ollama does not answer. Open the Ollama app, then try a check."
+    if model.model not in names and f"{model.model}:latest" not in names:
+        return f"AI: {model.model} on Ollama, but this model is not downloaded. Run:  ollama pull {model.model}"
+    return f"AI: {model.model} on Ollama"
+
+
+def tracing_status() -> str:
+    from nexus_api.observability.langsmith.runtime import tracer_from_env
+    tracer = tracer_from_env()
+    if tracer.client is not None:
+        return f"Tracing: on ({tracer.policy.value}, to LangSmith)"
+    if os.environ.get("NEXUS_LANGSMITH_API_KEY", "").strip():
+        return "Tracing: off, although there is a LangSmith key. Compare your .env with docs/RUN_IT.md, part 6"
+    return "Tracing: off"
+
+
 def start() -> None:
     need_setup()
     ensure_database()
@@ -223,6 +254,9 @@ def start() -> None:
                          "window: stop it there with Ctrl+C. Otherwise another program uses that port.")
     os.environ["NEXUS_WEB_ORIGIN"] = WEB_ORIGIN  # the server accepts form posts only from exactly this address
     os.environ["NEXUS_AUDIT_TRUST_LIST"] = str(trust_list())  # the public key that setup made
+    sys.stdout.reconfigure(line_buffering=True)
+    print(ai_status())
+    print(tracing_status())
     from nexus_api.web.__main__ import main as web_main
     print(f"Open {WEB_ORIGIN}/   (Ctrl+C to stop)")
     web_main([])
