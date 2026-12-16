@@ -71,6 +71,10 @@ class SimulatedMcpServer:
     def knows(self, service: str, environment: str) -> bool:
         return (service, environment) in self._state
 
+    def targets(self) -> list[tuple[str, str]]:
+        """The (service, environment) pairs that exist, without their state."""
+        return sorted(self._state)
+
     def status(self, service: str, environment: str) -> dict:
         with self._lock:
             key = (service, environment)

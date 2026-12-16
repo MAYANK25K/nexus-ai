@@ -6,7 +6,7 @@ because a security alert must never be dropped silently.
 import logging
 import os
 import smtplib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import EmailMessage
 from typing import Optional
 
@@ -31,12 +31,12 @@ class Alert:
 @dataclass(frozen=True)
 class AlertChannel:
     github_repo: str = ""            # "owner/name"
-    github_token: str = ""           # fine-grained token with Issues: write on that one repository
+    github_token: str = field(default="", repr=False)           # fine-grained token with Issues: write on that one repository
     github_api: str = "https://api.github.com"
     smtp_host: str = ""
     smtp_port: int = 587
     smtp_user: str = ""
-    smtp_password: str = ""
+    smtp_password: str = field(default="", repr=False)
     smtp_starttls: bool = True
     mail_from: str = ""
     mail_to: str = ""

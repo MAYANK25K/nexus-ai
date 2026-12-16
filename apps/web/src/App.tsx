@@ -1,0 +1,64 @@
+import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from 'react'
+import { ApiError, call, explain, whenSignedOut } from './api'
+import { SignIn } from './SignIn'
+import type { Me, Role } from './types'
+import { Loading, Top } from './ui'
+
+// One portal per role, each in its own file, so nobody downloads a portal that is not theirs. This is convenience,
+// not protection: the server checks the role on every request.
+const PORTALS: Record<Role, [string, ComponentType<{ me: Me }>]> = {
+  EMPLOYEE: ['Help', lazy(() => import('./portals/Help'))],
+  IT_OPERATOR: ['Operations', lazy(() => import('./portals/Operations'))],
+  MANAGER: ['Approvals', lazy(() => import('./portals/Approvals'))],
+  ORG_ADMIN: ['Admin', lazy(() => import('./portals/Admin'))],
+  AUDITOR: ['Audit', lazy(() => import('./portals/Audit'))],
+}
+
+export function App() {
+  const [me, setMe] = useState<Me | null>(null)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      setMe(await call<Me>('GET', '/me'))
+      setError('')
+    } catch (e) {
+      setMe(null)
+      setError(e instanceof ApiError && e.code === 'SESSION_INVALID' ? '' : explain(e))
+    }
+    setReady(true)
+  }, [])
+
+  useEffect(() => {
+    whenSignedOut(() => setMe(null))
+    void load()
+  }, [load])
+
+  const signOut = async () => {
+    try {
+      await call('POST', '/auth/logout')
+    } catch (e) {
+      if (!(e instanceof ApiError && e.code === 'SESSION_INVALID')) return setError(explain(e))
+    }
+    window.history.replaceState(null, '', '/app/')
+    setMe(null)
+  }
+
+  const name = me ? PORTALS[me.role][0] : 'Sign in'
+  useEffect(() => { document.title = `${name} · NEXUS` }, [name])
+
+  if (!ready) return <main className="wrap"><p className="sub" role="status">Loading…</p></main>
+  if (error) return <main className="wrap"><Loading error={error} retry={load} /></main>
+  // Employees need no code for their own requests. Everyone else confirms one before the portal opens.
+  if (!me || (me.role !== 'EMPLOYEE' && !me.mfa_verified)) return <SignIn me={me} onDone={load} onSignOut={signOut} />
+  const Portal = PORTALS[me.role][1]
+  return (
+    <>
+      <Top me={me} portal={name} onSignOut={signOut} />
+      <Suspense fallback={<main className="wrap"><p className="sub" role="status">Loading…</p></main>}>
+        <Portal me={me} />
+      </Suspense>
+    </>
+  )
+}

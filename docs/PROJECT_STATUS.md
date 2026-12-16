@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged).
+Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). After the MVP: the React portals (Phase 6).
 
 A control is "implemented" only if this page links to the pull request whose CI run passed for it. Repo: https://github.com/MAYANK25K/nexus-ai
 
@@ -46,9 +46,11 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Supervisor (router, investigation, remediation) with strict reply schemas, a fixed route table, untrusted text in marked blocks, evidence check and one budget per run; a rule-based fake model by default, Ollama by setting | AI-01, 03, 06, 10, 11, 12, 13, TOOL-04 | https://github.com/MAYANK25K/nexus-ai/pull/40 |
 | Structured logs with no secrets or personal data; model errors answer 502 or 503; anchors must be signed outside local development; emergency approval confirmed off | LOG-01, APR-13 (switched off) | https://github.com/MAYANK25K/nexus-ai/pull/42 |
 | MVP release: one-command demo setup and start, LangSmith tracing opt-in for the supervisor (tested against a fake endpoint), restore drill checks department documents, release checklist and SBOM | LS-01 to LS-03, OPS-02 | https://github.com/MAYANK25K/nexus-ai/pull/43 |
+| Portals for the five roles (React, served by the same server), their read routes checked by role, audit record check on the server, strict browser rules (CSP with trusted types), idle screens stop polling; settings never print their secrets | AUTHZ-01, AUTHZ-03, WEB-03, AUD-07 | https://github.com/MAYANK25K/nexus-ai/pull/44 |
 
 ## Not implemented yet (do not rely on these)
-- Deferred by the MVP scope (docs/MVP_SCOPE.md): reranking, version conflict and staleness notes (Phase 3); ranked hypotheses, the full AI-01 to 13 set and an investigation baseline with a real model (Phase 4); the emergency approval path, which stays switched off, and the duplicate execution tabletop (Phase 5); visual design, keyboard audit, Playwright journeys and the React or Next.js frontend (Phase 6); Admin and Auditor screens and export (Phase 7); experiments, dashboards and regression gates (Phase 8); dynamic scans and an outside security review (Phase 9).
+- Deferred by the MVP scope (docs/MVP_SCOPE.md): reranking, version conflict and staleness notes (Phase 3); ranked hypotheses, the full AI-01 to 13 set and an investigation baseline with a real model (Phase 4); the emergency approval path, which stays switched off, and the duplicate execution tabletop (Phase 5); keyboard audit and Playwright journeys (Phase 6); audit export (Phase 7); experiments, dashboards and regression gates (Phase 8); dynamic scans and an outside security review (Phase 9).
+- The portals (D-38) have no: reject reason or "request changes", inviting a person, document screens, audit export, live updates (they ask again every few seconds), guide answers for employees (waits for knowledge quality) or failure-rate chart (nothing measures it). Browser journeys were run by hand in headless Chrome; Playwright in CI and a full keyboard and screen-reader audit are still to do.
 - The default model is a rule-based fake, not AI; the operator names the service and environment. Ollama is tested only against a local stub. The service being restarted is a simulation.
 - No cancel, no "request changes", no screen to resolve UNKNOWN; an unknown execution the reconciler cannot settle is only audited.
 - Search uses an offline word-hash embedder; no real embedding model is chosen. Baseline (docs/release/retrieval_baseline_2026-12-15.json): recall@1 0.72 overall, 0.17 on paraphrases.
@@ -74,7 +76,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 See PHASE0_REVIEW_CHECKLIST.md, sections C and E.
 
 ## Next
-After the MVP, about one pull request each: knowledge quality, agents with a real model, emergency approval, the React or Next.js frontend, admin and auditor screens with independent storage, evaluation, then hardening and v1.0.0.
+After the MVP, about one pull request each: knowledge quality, agents with a real model, emergency approval, audit export with independent storage, evaluation, then hardening and v1.0.0.
 
 ## Log
 - 5 Dec 2026: Revision 3 written from the seven requested refinements.
@@ -86,3 +88,4 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 15 Dec 2026: Phase 2 steps 2.5 (audit chain) and 2.6 (MFA reset, reauthentication). Phase 2 exit gate met; tagged v0.2.0.
 - 16 Dec 2026: auditor verifier, plain screens and supervisor merged; structured logs and MVP polish.
 - 16 Dec 2026: MVP release: one-command demo setup, opt-in LangSmith tracing, restore drill, release checklist.
+- 16 Dec 2026: React portals for the five roles, after the design in design/portals (D-20, D-38).

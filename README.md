@@ -10,15 +10,15 @@ listed in [`docs/PROJECT_STATUS.md`](docs/PROJECT_STATUS.md).
 
 Everything runs on your own computer. No cloud service and no payment.
 
-You need: Python 3.11 or newer, Docker Desktop (running) and an authenticator app on your phone.
+You need: Python 3.11 or newer, Node.js 22 or newer, Docker Desktop (running) and an authenticator app on your phone.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --require-hashes -r requirements.lock
 
-python tools/demo.py setup     # once: settings, database, demo accounts (passwords are printed once)
-python tools/demo.py start     # then open http://127.0.0.1:8000/ui/login
+python tools/demo.py setup     # once: settings, database, demo accounts (passwords are printed once), website
+python tools/demo.py start     # then open http://127.0.0.1:8000/
 ```
 
 `setup` fills only the settings that are missing in `.env` and never prints them. Use the address exactly as written
@@ -26,16 +26,19 @@ python tools/demo.py start     # then open http://127.0.0.1:8000/ui/login
 
 ### The demo, step by step
 
-Four accounts: `admin@`, `employee@`, `operator@` and `manager@demo.nexus.test`. At its first sign-in each one shows a
-setup key: type it into your authenticator app (time-based) and enter the 6-digit code. Each code works once, so wait
+Five accounts: `admin@`, `employee@`, `operator@`, `manager@` and `auditor@demo.nexus.test`. Each one opens its own
+portal. At the first sign-in everyone except the employee scans a QR code with the authenticator app and enters the
+6-digit code. Each code works once, so wait
 for the next one if a code is refused.
 
 | Who | Does what |
 |---|---|
-| employee | Report an incident: "Payments checkout is failing" |
-| operator | Incidents, open it, investigate service `payments-api`, environment `PRODUCTION`, then "Request the restart" |
-| manager | Pending decisions, read the action and the cited runbook, enter a new code, Approve |
-| anyone above | Open the incident again after a few seconds: state `VERIFIED` |
+| employee | Types "Customers cannot pay at checkout" and presses Send |
+| operator | Chooses `payments-api` under Production, "Check it", then "Ask a manager to approve" |
+| manager | Reads what each choice leads to, "Approve restart", ticks the box and enters a new code |
+| manager or operator | After a few seconds the page says the service is healthy |
+| admin | Sees the people, and can reset a sign-in code or change a role |
+| auditor | Reads the record of every step and presses "Check it now" |
 
 Sign out between people, or use separate browser profiles.
 

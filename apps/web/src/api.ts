@@ -1,0 +1,91 @@
+// Every request goes to our own origin. The session is an HttpOnly cookie this code cannot read; the CSRF token is
+// kept in memory only (never in browser storage) and changes whenever the session does.
+let csrf = ''
+let onSignedOut: () => void = () => {}
+
+export class ApiError extends Error {
+  code: string
+  status: number
+  retryAfter: number
+  extra: Record<string, unknown>
+  constructor(code: string, status: number, retryAfter = 0, extra: Record<string, unknown> = {}) {
+    super(code)
+    this.code = code
+    this.status = status
+    this.retryAfter = retryAfter
+    this.extra = extra
+  }
+}
+
+export function whenSignedOut(fn: () => void) {
+  onSignedOut = fn
+}
+
+async function once<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const headers: Record<string, string> = {}
+  if (body !== undefined) headers['Content-Type'] = 'application/json'
+  if (method !== 'GET' && csrf) headers['X-CSRF-Token'] = csrf
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method, headers, credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw new ApiError('OFFLINE', 0)
+  }
+  const isJson = (response.headers.get('content-type') ?? '').startsWith('application/json')
+  const data = isJson ? await response.json() : undefined
+  if (data && typeof data.csrf_token === 'string') csrf = data.csrf_token
+  if (!response.ok) {
+    throw new ApiError(data?.code ?? 'INPUT_INVALID', response.status, Number(response.headers.get('retry-after') ?? 0), data ?? {})
+  }
+  return data as T
+}
+
+export async function call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
+  try {
+    return await once<T>(method, path, body)
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== 'SESSION_INVALID') throw error
+    // A sign-in code gives a new session, so a read that was on its way can fail once. Anything that changes
+    // something is never sent twice.
+    if (method === 'GET' && path !== '/me') {
+      try {
+        await once('GET', '/me')
+        return await once<T>(method, path)
+      } catch { /* really signed out */ }
+    }
+    onSignedOut()
+    throw error
+  }
+}
+
+const MESSAGES: Record<string, string> = {
+  OFFLINE: 'The server did not answer. Nothing was changed as far as we know. Check the state before trying again.',
+  INVALID_CREDENTIALS: 'The email address or the password is not right.',
+  MFA_INVALID: 'That code is not right, or it was already used. Wait for the next code.',
+  MFA_REQUIRED: 'This needs a new code from your authenticator.',
+  REAUTH_REQUIRED: 'This needs your password and a new code.',
+  RATE_LIMITED: 'Too many tries. Wait a few minutes.',
+  SESSION_INVALID: 'You were signed out. Sign in again.',
+  FORBIDDEN: 'Your role may not do this.',
+  SELF_APPROVAL: 'You asked for this action, so another person must decide.',
+  NOT_PENDING: 'This request was already decided.',
+  EXPIRED: 'This request has expired. Nothing ran.',
+  HASH_MISMATCH: 'The action changed after you opened it. Reload and read it again.',
+  STATE_CONFLICT: 'This incident has moved on. The page now shows the latest state.',
+  NOT_FOUND: 'Not found.',
+  MODEL_UNAVAILABLE: 'The assistant is not available. Nothing was proposed. You can try again.',
+  MODEL_OUTPUT_INVALID: 'The assistant gave an answer we could not use. Nothing was proposed. You can try again.',
+  TOOL_RATE_LIMITED: 'Too many checks in a short time. Wait a minute.',
+  TOOL_CIRCUIT_OPEN: 'The service check is switched off for now after several failures.',
+  TOOL_TIMEOUT: 'The service check took too long.',
+  RESET_PENDING: 'A reset is already running for this person.',
+  INPUT_INVALID: 'Something in the form is not valid. Check it and try again.',
+}
+
+export function explain(error: unknown): string {
+  if (!(error instanceof ApiError)) return 'Something went wrong on this page.'
+  return MESSAGES[error.code] ?? `The request was refused (${error.code}).`
+}

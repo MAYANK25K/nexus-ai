@@ -54,6 +54,15 @@ GOLDEN_ROUTES = {
     ("POST", "/documents/{doc_id}/upload"): "document.manage",  # then the document's department
     ("POST", "/document-versions/{version_id}/approve"): "document.manage",  # then fresh MFA, not the author
     ("POST", "/knowledge/search"): "knowledge.read",
+    # reads for the React portals and the built files (Phase 6, D-38; tests/test_portals_db.py)
+    ("GET", "/"): PUBLIC,
+    ("GET", "/app/{path:path}"): PUBLIC,
+    ("GET", "/incidents"): "incident.read_own",
+    ("GET", "/incidents/{incident_id}/detail"): "incident.read_own",
+    ("GET", "/services"): "incident.investigate",
+    ("GET", "/admin/users"): "user.manage",
+    ("GET", "/audit/events"): "audit.read",
+    ("POST", "/audit/check"): "audit.read",
     # HTML screens (Phase 6, D-34; tests/test_screens_db.py)
     ("GET", "/ui/static/app.css"): PUBLIC,
     ("GET", "/ui/login"): PUBLIC,
@@ -92,6 +101,8 @@ SAMPLE = {
     "/documents": {"department_id": str(uuid.uuid4()), "title": "Matrix document"},
     "/documents/{doc_id}/upload": None, "/document-versions/{version_id}/approve": None,
     "/knowledge/search": {"query": "restart payments-api"},
+    "/incidents/{incident_id}/detail": None, "/services": None, "/admin/users": None, "/audit/events": None,
+    "/audit/check": None,
     # pages take forms; the matrix sends these as JSON, which a page reads as an empty form (access is all it tests)
     "/ui/static/app.css": None, "/ui/login": None, "/ui/logout": None, "/ui/mfa": None, "/ui/mfa/enroll": None,
     "/ui/mfa/enroll/confirm": None, "/ui/": None, "/ui/incidents/new": None, "/ui/incidents": None,
@@ -414,7 +425,7 @@ def _call(b, method, path):
     concrete = path.replace("{user_id}", str(uuid.uuid4())).replace("{doc_id}", str(uuid.uuid4())) \
         .replace("{reset_id}", str(uuid.uuid4())).replace("{incident_id}", str(uuid.uuid4())) \
         .replace("{department_id}", str(uuid.uuid4())).replace("{version_id}", str(uuid.uuid4()))
-    return b.send(method, concrete, SAMPLE[path])
+    return b.send(method, concrete, None if method == "GET" else SAMPLE[path])
 
 
 def test_authz01_without_a_session_every_non_public_route_answers_401(w):

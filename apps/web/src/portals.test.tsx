@@ -1,0 +1,239 @@
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { call, whenSignedOut } from './api'
+import { App } from './App'
+import { split } from './portals/Help'
+import Approvals from './portals/Approvals'
+import Audit from './portals/Audit'
+import Operations from './portals/Operations'
+import type { AuditCheck, Detail, Me } from './types'
+
+// jsdom has no modal dialogs; a closed one cannot take the focus, so open it as a browser would
+HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true }
+HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false }
+
+type Sent = { method: string; path: string; body: any; csrf: string | undefined }
+let sent: Sent[] = []
+let answers: Record<string, unknown> = {}
+const reply = (status: number, body?: unknown) => ({ status, body })
+
+beforeEach(() => {
+  sent = []
+  answers = {}
+  window.history.replaceState(null, '', '/app/')
+  vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+    const headers = init.headers as Record<string, string>
+    sent.push({ method: init.method!, path, body: init.body ? JSON.parse(init.body as string) : undefined, csrf: headers['X-CSRF-Token'] })
+    let answer = answers[`${init.method} ${path}`] as any
+    if (typeof answer === 'function') answer = answer()
+    if (answer === undefined) answer = reply(404, { code: 'NOT_FOUND' })
+    const { status, body } = 'status' in answer && Object.keys(answer).length === 2 ? answer : { status: 200, body: answer }
+    return new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } })
+  })
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+const ID = '11111111-2222-4333-8444-555555555555'
+const HASH = 'ab12cd34'.repeat(8)
+const me = (role: Me['role'], more: Partial<Me> = {}): Me & { csrf_token: string } => ({
+  user_id: 'u', role, email: 'mina@example.test', organisation: 'Acme', simulated: true, mfa_verified: true,
+  mfa_enrolled: true, csrf_token: 'token-1', ...more,
+})
+const soon = () => new Date(Date.now() + 20 * 60000).toISOString()
+const ago = () => new Date(Date.now() - 5 * 60000).toISOString()
+
+function detail(more: Partial<Detail> = {}): Detail {
+  return {
+    incident_id: ID, title: 'Checkout fails', description: 'HTTP 503', state: 'AWAITING_APPROVAL', incident_status: 'OPEN',
+    created_at: ago(), timeline: [{ code: 'INCIDENT_REPORTED', at: ago() }], reporter: 'ana@example.test',
+    service: 'payments-api', environment: 'PRODUCTION', observed_state: 'DEGRADED', recommendation: 'RESTART', stop_code: null,
+    sources: [{ id: 's', title: 'Runbook', text: 'Restart once.' }],
+    approval: {
+      id: 'a', status: 'PENDING', risk: 'HIGH', action_hash: HASH, expires_at: soon(), requested_at: ago(),
+      action: { tool: 'service.restart', args: { service: 'payments-api', environment: 'PRODUCTION' }, environment: 'PRODUCTION', target_id: 't', risk: 'HIGH' },
+      requested_by: 'omar@example.test', decided_by: null, decided_at: null, can_decide: true, blocked_by: null,
+    },
+    execution: null, ...more,
+  }
+}
+function serve(d: Detail) {
+  answers['GET /incidents'] = { everyone: true, incidents: [{
+    incident_id: ID, title: d.title, incident_status: 'OPEN', state: d.state, created_at: d.created_at, updated_at: d.created_at,
+    reporter: d.reporter, service: d.service, environment: d.environment, recommendation: d.recommendation, risk: 'HIGH',
+    requested_at: d.approval?.requested_at, expires_at: d.approval?.expires_at, requested_by: d.approval?.requested_by, approval_status: d.approval?.status }] }
+  answers[`GET /incidents/${ID}/detail`] = () => ({ ...d })
+  answers[`GET /incidents/${ID}`] = { state: d.state }
+}
+const posts = () => sent.filter((s) => s.method !== 'GET').map((s) => s.path)
+
+// ---- approving ------------------------------------------------------------------------------------------------
+test('approving needs the tick and a code, checks the code first and sends the hash on the screen', async () => {
+  serve(detail())
+  answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'token-2' }
+  answers[`POST /incidents/${ID}/decision`] = {}
+  const user = userEvent.setup()
+  render(<Approvals />)
+  await screen.findByRole('heading', { name: 'Restart payments-api?' })
+  await user.click(screen.getByRole('button', { name: 'Approve restart' }))
+  const box = screen.getByRole('dialog', { hidden: true })
+  const go = within(box).getByRole('button', { name: 'Approve restart', hidden: true })
+  expect(box.textContent).toContain('service.restart · payments-api · production')
+  await user.type(within(box).getByLabelText('Your sign-in code'), '123456')
+  expect(go).toHaveProperty('disabled', true)
+  await user.click(within(box).getByRole('checkbox', { hidden: true }))
+  expect(go).toHaveProperty('disabled', false)
+  await user.click(go)
+  await waitFor(() => expect(posts()).toEqual(['/auth/mfa/verify', `/incidents/${ID}/decision`]))
+  const decision = sent.find((s) => s.path.endsWith('/decision'))!
+  expect(decision.body).toEqual({ approve: true, action_hash: HASH })
+  expect(decision.csrf).toBe('token-2')
+})
+
+test('a wrong code sends no decision and says so', async () => {
+  serve(detail())
+  answers['POST /auth/mfa/verify'] = reply(400, { code: 'MFA_INVALID' })
+  const user = userEvent.setup()
+  render(<Approvals />)
+  await user.click(await screen.findByRole('button', { name: 'Reject' }))
+  const box = screen.getByRole('dialog', { hidden: true })
+  await user.type(within(box).getByLabelText('Your sign-in code'), '000000')
+  await user.click(within(box).getByRole('button', { name: 'Reject', hidden: true }))
+  await waitFor(() => expect(within(box).getByRole('alert', { hidden: true }).textContent).toContain('That code is not right'))
+  expect(posts()).toEqual(['/auth/mfa/verify'])
+})
+
+test('a request you may not decide, or that ran out of time, cannot be pressed', async () => {
+  const d = detail()
+  serve({ ...d, approval: { ...d.approval!, can_decide: false, blocked_by: 'SELF_APPROVAL' } })
+  render(<Approvals />)
+  expect(await screen.findByRole('button', { name: 'Approve restart' })).toHaveProperty('disabled', true)
+  expect(screen.getByText(/another person must decide/)).toBeTruthy()
+  cleanup()
+  serve({ ...d, approval: { ...d.approval!, expires_at: ago() } })
+  render(<Approvals />)
+  expect(await screen.findByRole('button', { name: 'Approve restart' })).toHaveProperty('disabled', true)
+  expect(screen.getByRole('button', { name: 'Reject' })).toHaveProperty('disabled', true)
+})
+
+test('an unknown result offers no way to run it again', async () => {
+  serve(detail({ state: 'UNKNOWN' }))
+  render(<Operations />)
+  expect(await screen.findByText(/never repeated by itself/)).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Ask|Approve|Restart/ })).toBeNull()
+})
+
+test('web-02: text from people and documents is shown as text', async () => {
+  const bad = '<img src=x onerror="window.hacked=1"><script>window.hacked=1</script>'
+  serve(detail({ title: bad, description: bad, sources: [{ id: 's', title: bad, text: bad }] }))
+  const user = userEvent.setup()
+  const { container } = render(<Approvals />)
+  await user.click(await screen.findByRole('button', { name: 'Why we think so' }))
+  expect(container.querySelectorAll('img, script')).toHaveLength(0)
+  expect(container.textContent!.split(bad).length).toBeGreaterThan(4)
+})
+
+// ---- session --------------------------------------------------------------------------------------------------
+test('a change is never sent twice, a read is tried once more with the new session', async () => {
+  const out = vi.fn()
+  whenSignedOut(out)
+  answers['GET /me'] = me('MANAGER')
+  answers['POST /x'] = reply(401, { code: 'SESSION_INVALID' })
+  await expect(call('POST', '/x', {})).rejects.toMatchObject({ code: 'SESSION_INVALID' })
+  expect(posts()).toEqual(['/x'])
+  expect(out).toHaveBeenCalledTimes(1)
+  let first = true
+  answers['GET /y'] = () => { const r = first ? reply(401, { code: 'SESSION_INVALID' }) : { ok: 1 }; first = false; return r }
+  expect(await call('GET', '/y')).toEqual({ ok: 1 })
+  expect(out).toHaveBeenCalledTimes(1)
+})
+
+test('a manager sees no portal before the sign-in code, an employee needs none', async () => {
+  answers['GET /me'] = me('MANAGER', { mfa_verified: false })
+  render(<App />)
+  expect(await screen.findByRole('heading', { name: 'Your sign-in code' })).toBeTruthy()
+  expect(sent.map((s) => s.path)).toEqual(['/me'])
+  cleanup()
+  answers['GET /me'] = me('EMPLOYEE', { mfa_verified: false, mfa_enrolled: false })
+  answers['GET /incidents'] = { incidents: [], everyone: false }
+  render(<App />)
+  expect(await screen.findByRole('heading', { name: 'How can we help, Mina?' })).toBeTruthy()
+})
+
+test('nothing secret is kept in browser storage', async () => {
+  answers['GET /me'] = me('EMPLOYEE')
+  answers['GET /incidents'] = { incidents: [], everyone: false }
+  render(<App />)
+  await screen.findByText('No open requests')
+  expect(localStorage.length + sessionStorage.length).toBe(0)
+})
+
+test('a page left alone stops asking, so the server can sign the person out', async () => {
+  vi.useFakeTimers()
+  try {
+    window.dispatchEvent(new Event('pointerdown'))
+    serve(detail())
+    render(<Approvals />)
+    await act(() => vi.advanceTimersByTimeAsync(100)) // the page is drawn, its timers start
+    await act(() => vi.advanceTimersByTimeAsync(60_000))
+    expect(sent.length).toBeGreaterThan(10)
+    await act(() => vi.advanceTimersByTimeAsync(5 * 60_000))
+    const before = sent.length
+    await act(() => vi.advanceTimersByTimeAsync(30 * 60_000))
+    expect(sent.length).toBe(before)
+    window.dispatchEvent(new Event('keydown'))
+    await act(() => vi.advanceTimersByTimeAsync(15_000))
+    expect(sent.length).toBeGreaterThan(before)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+// ---- audit ----------------------------------------------------------------------------------------------------
+const check = (more: Partial<AuditCheck>): AuditCheck => ({
+  checked_at: ago(), events: 2, chain_ok: true, anchors: 'OK', findings: [], finding_count: 0, last_anchored_seq: 1,
+  unanchored_events: 1, last_anchor_at: ago(), rejected_anchors: 0, key_fingerprints: ['ab'.repeat(32)], ...more,
+})
+async function audited(c: AuditCheck) {
+  const event = { at: ago(), actor: null, actor_id: null, action: 'ROLE_CHANGED', target_type: null, target_id: null, payload: {}, event_hash: 'f' }
+  answers['GET /audit/events?limit=50'] = { total: 2, events: [{ ...event, seq: 2 }, { ...event, seq: 1 }] }
+  answers['POST /audit/check'] = c
+  const user = userEvent.setup()
+  render(<Audit me={me('AUDITOR')} />)
+  await waitFor(() => expect(screen.getAllByText('Not checked')).toHaveLength(2))
+  expect(screen.queryByText('Record verified')).toBeNull()
+  await act(async () => { await user.click(screen.getByRole('button', { name: 'Check it now' })) })
+  await screen.findByRole('button', { name: 'Run a new check' })
+}
+
+test('the audit portal says verified only with outside proof, and marks what is not covered yet', async () => {
+  await audited(check({}))
+  expect(screen.getByText('Record verified')).toBeTruthy()
+  expect(screen.getAllByText('✓ Anchored')).toHaveLength(1)
+  expect(screen.getAllByText('● Not yet anchored')).toHaveLength(1)
+  for (const c of [check({ anchors: 'NOT_ANCHORED', last_anchored_seq: null }), check({ anchors: 'TRUST_LIST_UNREADABLE', last_anchored_seq: null }),
+    check({ rejected_anchors: 1 })]) {
+    cleanup()
+    await audited(c)
+    expect(screen.queryByText('Record verified')).toBeNull()
+    expect(screen.getByText('No complete outside proof')).toBeTruthy()
+  }
+})
+
+test('a changed record is never shown as anchored', async () => {
+  await audited(check({ chain_ok: false, findings: [{ seq: 2, code: 'HASH_MISMATCH' }], finding_count: 1 }))
+  expect(screen.getByText('The record was changed')).toBeTruthy()
+  expect(screen.queryByText('✓ Anchored')).toBeNull()
+  expect(screen.getByText('× Does not match')).toBeTruthy()
+})
+
+// ---- help -----------------------------------------------------------------------------------------------------
+test('one message becomes a title and a description that the server accepts', () => {
+  expect(split(' VPN drops ')).toEqual({ title: 'VPN drops', description: '' })
+  expect(split('VPN drops\nsince 9:00')).toEqual({ title: 'VPN drops', description: 'VPN drops\nsince 9:00' })
+  const long = split('word '.repeat(60))
+  expect(long.title.length).toBeLessThanOrEqual(120)
+  expect(long.description).toBe('word '.repeat(60).trim())
+  expect(split('x'.repeat(200)).title).toHaveLength(120)
+  expect(split('a\tb').title).toBe('a b')
+})

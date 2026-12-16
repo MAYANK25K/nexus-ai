@@ -124,6 +124,34 @@ class MfaService(SessionService):
         with self._conn() as c:
             return c.execute("SELECT 1 FROM mfa_factors WHERE user_id = %s AND status = 'ACTIVE'", (user_id,)).fetchone() is not None
 
+    # ---- who is who (portals, D-38) ------------------------------------------------------------------------
+    def profile(self, info) -> tuple[str, str]:
+        """(own email, own organisation's name) of a signed-in person."""
+        with self._conn() as c:
+            return c.execute("SELECT u.email, t.name FROM users u, tenants t WHERE u.id = %s AND t.id = %s",
+                             (info.user_id, info.tenant_id)).fetchone()
+
+    def emails_in(self, tenant_id: uuid.UUID, user_ids) -> dict:
+        """user id -> email, for members of THIS tenant only. nexus_auth sees every tenant, so the join on the
+        membership is what keeps another organisation's people out."""
+        with self._conn() as c:
+            return dict(c.execute("SELECT u.id, u.email FROM users u JOIN memberships m ON m.user_id = u.id "
+                                  "WHERE m.tenant_id = %s AND u.id = ANY(%s)",
+                                  (tenant_id, [u for u in user_ids if u])).fetchall())
+
+    def list_members(self, actor_session: str) -> list[dict]:
+        """The people of the actor's own organisation, for an Org Admin with MFA."""
+        actor = self.authorize(actor_session, "user.manage")
+        with self._conn() as c:
+            rows = c.execute(
+                "SELECT u.id, u.email, m.role, u.status, coalesce(f.status = 'ACTIVE', false), r.id, r.effective_at "
+                "FROM memberships m JOIN users u ON u.id = m.user_id LEFT JOIN mfa_factors f ON f.user_id = u.id "
+                "LEFT JOIN mfa_resets r ON r.target_user_id = u.id AND r.tenant_id = m.tenant_id "
+                "AND r.status = 'PENDING' WHERE m.tenant_id = %s ORDER BY u.email LIMIT 500",
+                (actor.tenant_id,)).fetchall()
+        return [{"user_id": r[0], "email": r[1], "role": r[2], "status": r[3], "mfa": r[4], "reset_id": r[5],
+                 "reset_effective_at": r[6], "you": r[0] == actor.user_id} for r in rows]
+
     # ---- enrollment ----------------------------------------------------------------------------------------
     def begin_enrollment(self, raw: str) -> tuple[str, str]:
         """Returns (base32 secret, otpauth URI) to show ONCE as a QR code. Refused while an ACTIVE factor exists."""

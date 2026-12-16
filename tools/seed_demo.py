@@ -2,9 +2,10 @@
 
     python tools/seed_demo.py [--tenant-name NAME] [--email-domain DOMAIN]
                               [--admin-password P] [--employee-password P] [--operator-password P] [--manager-password P]
+                              [--auditor-password P]
 
-It creates (or finds) the demo tenant, four accounts (Org Admin, Employee, IT Operator, Manager), the department and
-the approved payments-api runbook (tools/seed_runbook.py), with every member in the department so retrieval finds it.
+It creates (or finds) the demo tenant, five accounts (Org Admin, Employee, IT Operator, Manager, Auditor), the department and
+the approved payments-api runbook (tools/seed_runbook.py), with everyone except the Auditor in the department so retrieval finds it.
 
 Passwords: the ones given on the command line, or a new random one per NEW account, printed once here. They belong to
 the demo accounts only. This tool never reads or prints anything from .env except the database and audit settings it
@@ -33,7 +34,8 @@ import seed_runbook  # noqa: E402
 
 DEFAULT_TENANT = "NEXUS Demo"
 DEFAULT_DOMAIN = "demo.nexus.test"  # .test is reserved: no real mailbox can receive anything
-ACCOUNTS = (("admin", "ORG_ADMIN"), ("employee", "EMPLOYEE"), ("operator", "IT_OPERATOR"), ("manager", "MANAGER"))
+ACCOUNTS = (("admin", "ORG_ADMIN"), ("employee", "EMPLOYEE"), ("operator", "IT_OPERATOR"), ("manager", "MANAGER"),
+            ("auditor", "AUDITOR"))
 
 
 def _auth_conn():
@@ -82,7 +84,7 @@ def seed(tenant_name: str = DEFAULT_TENANT, domain: str = DEFAULT_DOMAIN, passwo
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Seed the demo tenant, its four accounts and the runbook.")
+    parser = argparse.ArgumentParser(description="Seed the demo tenant, its five accounts and the runbook.")
     parser.add_argument("--tenant-name", default=DEFAULT_TENANT)
     parser.add_argument("--email-domain", default=DEFAULT_DOMAIN)
     for local, _ in ACCOUNTS:

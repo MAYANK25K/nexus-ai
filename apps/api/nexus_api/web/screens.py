@@ -18,26 +18,21 @@ Rules that keep the pages safe:
   with the keyboard alone).
 """
 import html
-import os
 import uuid
-from contextlib import contextmanager
 from datetime import datetime, timezone
 from string import Template
 
 from fastapi import Depends, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from db.conn import connect
-from nexus_api.audit import chain
-from nexus_api.audit.chain import AuditKeys
 from nexus_api.identity import permissions
 from nexus_api.identity.service import IdentityError
+from nexus_api.web.reads import INCIDENT_TEXT, cited, tenant_tx
 from nexus_api.web.security import (
     CSRF_FIELD, SESSION_COOKIE, clear_session_cookie, csrf_token, form_value, set_session_cookie,
 )
 
 PUBLIC, AUTHENTICATED = "public", "authenticated"
-SNIPPET_CHARS = 240
 ENVIRONMENTS = ("NONPROD", "PRODUCTION")
 
 # Fixed statements only. Read as nexus_app under forced row security with the tenant (and the user, for the
@@ -48,13 +43,8 @@ LIST_ALL = ("SELECT i.id, i.title, i.status, r.state, i.created_at FROM incident
 LIST_OWN = ("SELECT i.id, i.title, i.status, r.state, i.created_at FROM incidents i "
             "JOIN workflow_runs r ON r.tenant_id = i.tenant_id AND r.incident_id = i.id "
             "WHERE i.reporter_id = %s ORDER BY i.created_at DESC, i.id LIMIT 50")
-INCIDENT_TEXT = "SELECT title, description, created_at FROM incidents WHERE id = %s"
 AWAITING = ("SELECT incident_id FROM workflow_runs WHERE state = 'AWAITING_APPROVAL' "
             "ORDER BY updated_at, id LIMIT 20")
-CITED = ("SELECT c.id, d.title, c.text FROM chunks c "
-         "JOIN document_versions v ON v.tenant_id = c.tenant_id AND v.id = c.document_version_id "
-         "JOIN documents d ON d.tenant_id = v.tenant_id AND d.id = v.document_id "
-         "WHERE c.id = ANY(%s)")
 
 MESSAGES = {
     "INVALID_CREDENTIALS": "The email address or the password is not right.",
@@ -249,20 +239,6 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
     def raw_of(request: Request) -> str:
         return request.cookies[SESSION_COOKIE]
 
-    def keys() -> AuditKeys:
-        if app.state.audit_keys is None:
-            app.state.audit_keys = AuditKeys.from_env()
-        return app.state.audit_keys
-
-    @contextmanager
-    def tenant_tx(info):
-        with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:
-            c.autocommit = True
-            with c.transaction():
-                c.execute("SELECT set_config('app.tenant_id', %s, true), set_config('app.user_id', %s, true)",
-                          (str(info.tenant_id), str(info.user_id)))
-                yield c
-
     # ---- stylesheet and errors ---------------------------------------------------------------------------------
     @app.get("/ui/static/app.css")
     def stylesheet(_=Depends(policy(PUBLIC))):
@@ -452,23 +428,14 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
     def citations_html(info, view) -> Html:
         if not view.citations:
             return render("<p>No citations.</p>")
-        with tenant_tx(info) as c:
-            rows = c.execute(CITED, (list(view.citations),)).fetchall()
-            # Showing approved runbook text is a read of knowledge: audited with ids and counts only.
-            chain.append(c, keys(), info.tenant_id, "CITATIONS_READ", actor_id=info.user_id,
-                         target_type="workflow_run", target_id=view.run_id,
-                         payload={"cited": len(view.citations), "shown": len(rows)})
-        found = {r[0]: r for r in rows}
         items = []
-        for cid in view.citations:
-            row = found.get(cid)
-            if row is None:  # another department's runbook: the id only, never its text
+        for cid, title, snippet in cited(app, info, view):  # audited as CITATIONS_READ
+            if title is None:  # another department's runbook: the id only, never its text
                 items.append(render('<li><span class="code">$id</span>: you may not read this source.</li>', id=cid))
             else:
-                snippet = row[2] if len(row[2]) <= SNIPPET_CHARS else row[2][:SNIPPET_CHARS] + "..."
                 items.append(render('<li><p><strong>$title</strong> (untrusted document text, shown as text)</p>'
                                     '<blockquote class="text">$snippet</blockquote></li>',
-                                    title=row[1], snippet=snippet))
+                                    title=title, snippet=snippet))
         return render("<ol>$items</ol>", items=join(items))
 
     def decision_form(view, raw, error=None) -> Html:
