@@ -3,6 +3,7 @@ import uuid
 
 import pytest
 
+from nexus_api.audit.chain import AuditKeys
 from nexus_api.observability.langsmith.config import LangSmithSettings
 from nexus_api.web.security import WebSettings
 from ops.alerts import AlertChannel
@@ -16,6 +17,7 @@ CASES = {
     "mail password": lambda: AlertChannel(smtp_password=MARK),
     "langsmith key": lambda: LangSmithSettings(api_key=MARK),
     "pseudonym key": lambda: LangSmithSettings(pseudonym_key=MARK.encode()),
+    "audit key": lambda: AuditKeys("k1", {"k1": MARK.encode()}),
     "csrf key": lambda: WebSettings(origin="http://127.0.0.1:8000", csrf_key=MARK.encode()),
 }
 

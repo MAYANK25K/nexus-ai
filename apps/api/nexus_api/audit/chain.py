@@ -11,18 +11,19 @@ import json
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from psycopg.pq import TransactionStatus
 
 GENESIS = "0" * 64  # what the first event of a chain links to
 PLATFORM_CHAIN = uuid.UUID(int=0)  # for events of no company, such as a password reset
-ACTION = re.compile(r"^[A-Z][A-Z0-9_]{1,59}$")
-TARGET_TYPE = re.compile(r"^[a-z][a-z_]{0,39}$")
-PAYLOAD_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-CODE = re.compile(r"^[A-Z0-9_]{1,40}$")
-KEY_ID = re.compile(r"^[a-z0-9_-]{1,20}$")
+# \Z and not $, because $ also accepts a line break at the end.
+ACTION = re.compile(r"^[A-Z][A-Z0-9_]{1,59}\Z")
+TARGET_TYPE = re.compile(r"^[a-z][a-z_]{0,39}\Z")
+PAYLOAD_KEY = re.compile(r"^[a-z][a-z0-9_]{0,39}\Z")
+CODE = re.compile(r"^[A-Z0-9_]{1,40}\Z")
+KEY_ID = re.compile(r"^[a-z0-9_-]{1,20}\Z")
 
 
 class AuditRejected(ValueError):
@@ -32,7 +33,9 @@ class AuditRejected(ValueError):
 @dataclass(frozen=True)
 class AuditKeys:
     current_id: str
-    keys: dict  # key id -> 32 bytes. Old keys stay here, or old events could not be checked any more
+    # key id -> 32 bytes. Old keys stay here, or old events could not be checked any more. repr=False keeps the keys
+    # out of crash reports.
+    keys: dict = field(repr=False)
 
     @property
     def current(self) -> bytes:
@@ -45,6 +48,8 @@ class AuditKeys:
         keys = {current_id: os.environ.get("NEXUS_AUDIT_KEY", "")}
         for item in filter(None, os.environ.get("NEXUS_AUDIT_RETIRED_KEYS", "").split(",")):
             kid, _, value = item.partition(":")
+            if kid.strip() in keys:  # a new key needs a new id, or the old one would quietly stay in use
+                raise RuntimeError("two audit keys have the same id (NEXUS_AUDIT_KEY_ID, NEXUS_AUDIT_RETIRED_KEYS)")
             keys[kid.strip()] = value.strip()
         parsed = {}
         for kid, value in keys.items():
