@@ -217,7 +217,7 @@ text that supports it, or for a service that is healthy, the code throws the sug
 
 **An honest note about the AI.** By default these steps use a simple rule-based stand-in, not a real AI model. This makes
 the demo free, and it gives the same result every time. A real model on your own computer can be switched on
-([how](#use-a-real-model-on-your-own-computer)), behind the same controls. How good its answers are has not been measured.
+([how](#with-a-real-ai)), behind the same controls. How good its answers are has not been measured.
 
 ### The life of an incident
 
@@ -289,7 +289,7 @@ are the most important, in plain words:
 
 ## 8. How we know it works
 
-**Tests.** Over 750 automatic tests check the server, many of them against a real database, and 15 check the website.
+**Tests.** Over 750 automatic tests check the server, many of them against a real database, and 26 check the website.
 
 **Breaking it on purpose.** A test that is always green proves nothing. So for each important rule, we broke the rule in
 the code, and looked whether a test failed. Then we put the code back. When no test failed, we had found a hole in the
@@ -329,7 +329,8 @@ beginning, but the approval, the access rules and the record must be real from t
 This is a demo release. Please do not use it for real work. The most important gaps:
 
 - **It restarts nothing real.** The service is a simulation inside the program.
-- **The AI is a stand-in by default**, and a real model has not been measured.
+- **The AI is a stand-in by default.** A real model was tried only in a small test, and it was often wrong. The checks caught
+  it, but the suggestions still have to get better.
 - **Search is weak when the words differ.** In our small test of 18 questions, the right document came first every time
   when the question used the same words, but only 1 time in 6 when it was asked in other words.
 - **Nobody independent has checked the security.**
@@ -346,59 +347,37 @@ measured, a safe path for emergencies, export of the record with storage in anot
 
 ## 11. Running it
 
-The commands are in the [README](../README.md#run-the-demo). What happens behind them:
+[**Run NEXUS step by step**](RUN_IT.md) explains every click, from an empty Windows computer to the running demo. It also
+shows how to switch on a real AI with Ollama, how to watch it with LangSmith, and what to do when something goes wrong.
+If you know your way around, the short version is in the [README](../README.md#try-it).
+
+What happens behind the two commands:
 
 - `setup` creates the file `.env` with new random passwords and keys, starts a database just for the demo, creates five
   accounts and one runbook, and builds the website. You can run it again. It never changes a value that you set.
-- `start` runs the website and the regular jobs in one program.
+- `start` starts the database if it is stopped, says which AI is used and whether tracing is on, and runs the website and
+  the regular jobs in one program. On a normal day, this is the only command you need.
 
-### If something goes wrong
+### With a real AI
 
-| You see | Try this |
-|---|---|
-| "Docker is not installed or not on PATH" | Install Docker Desktop, start it, and open a new terminal |
-| `setup` stops while it starts the database | Is Docker Desktop really running? Is port 5434 free? Set `NEXUS_DEMO_PORT` to use another one |
-| You cannot sign in, although the password is right | Use `http://127.0.0.1:8000`, not `localhost` |
-| A code is refused | Each code works once. Wait for the next one, and check that the clock of the phone is right |
-| You lost the passwords | `python tools/demo.py passwords` |
-| "No restart needed" for `payments-api` | It was already fixed. Stop the website and start it again: the simulation begins with the problem |
-| A page does not move on | A page in the background stops asking for news. Click on it, and it continues after a few seconds |
+By default, simple fixed rules play the part of the AI, so that everything is free and repeatable. With Ollama, a real
+model on your own computer takes over the three steps. The rules around it stay the same.
 
-### Use a real model on your own computer
+We tried this with `llama3.1:8b` on a laptop with a graphics card (RTX 4060). After the first answer, the three steps
+take a few seconds together. The model was right when a service was broken and instructions existed. It was wrong when the
+service was healthy, when there were no instructions, and when the report contained a trick. Each time, the checks in the
+code refused its answer ([the numbers](WHAT_WE_LEARNED.md#16-a-real-ai-does-fall-for-tricks-plan-for-it)). A smaller model,
+`llama3.2`, also worked, but it misread more reports.
 
-Install [Ollama](https://ollama.com), download a model, and add this to your `.env`:
+For a better search, Ollama can also compare texts by their meaning: run `ollama pull nomic-embed-text` and add
+`NEXUS_EMBED_MODEL=nomic-embed-text` to `.env` **before** the first setup. A document is only found by meaning if it was
+stored with the same model. Word search always works.
 
-```
-NEXUS_LLM=ollama
-NEXUS_OLLAMA_URL=http://127.0.0.1:11434
-NEXUS_CHAT_MODEL=llama3.1:8b
-```
+### Watching the AI steps
 
-We tested this connection only against a small stand-in for Ollama, so please see it as an experiment.
-
-### Watch the AI steps in LangSmith
-
-This is off by default. The free plan needs no card. **Do not add a card**: without one, LangSmith stops accepting data at
-its monthly limit instead of charging you. Look at their current
-[billing page](https://docs.langchain.com/langsmith/billing) before you start.
-
-1. Sign up at https://smith.langchain.com and create an API key.
-2. Add these lines to your own `.env`. Never put the key in a chat, a commit or a screenshot.
-
-```
-NEXUS_ENV=staging
-NEXUS_LANGSMITH_API_KEY=your-key
-NEXUS_LANGSMITH_SAMPLING=1.0
-NEXUS_LANGSMITH_POLICY=redacted_content
-# only if your account is in the EU region:
-# NEXUS_LANGSMITH_URL=https://eu.api.smith.langchain.com
-```
-
-3. Start the website again and check a service. The `default` project in LangSmith shows the `supervisor` run with its
-   three steps.
-
-You will see steps, times and codes, but not the text of the report or the runbook. It is replaced before anything leaves
-your computer. Use invented data only. We tested this against a stand-in, not against the real LangSmith.
+LangSmith can show the three steps with their times. You see steps, times and codes, but not the text of the report or the
+runbook: it is replaced before anything leaves your computer. It is off by default. We tested it against a stand-in, not
+against the real LangSmith.
 
 ## 12. Word list
 
