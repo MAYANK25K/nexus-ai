@@ -44,12 +44,14 @@ def main(argv=None) -> None:
     load_env()
     from nexus_api.tools.simulated_mcp import SimulatedMcpServer
     from nexus_api.web.app import create_app
+    from ops.logs import setup_logging
+    setup_logging()  # JSON lines without secrets or personal data (LOG-01)
     server = SimulatedMcpServer()
     stop = None if args.no_scheduler else start_background_scheduler(server)
     try:
         # Bound to this computer only. Production runs behind a TLS proxy (Phase 9).
         uvicorn.run(create_app(mcp_server=server), host="127.0.0.1", port=8000, proxy_headers=False,
-                    server_header=False)
+                    server_header=False, log_config=None, access_log=False)
     finally:
         if stop:
             stop()

@@ -12,6 +12,8 @@ from typing import Optional
 
 import httpx
 
+from ops.logs import Safe
+
 log = logging.getLogger("nexus.alerts")
 
 
@@ -80,7 +82,8 @@ class AlertChannel:
             except Exception as exc:
                 errors["email"] = type(exc).__name__
         if not delivered:
-            log.error("ALERT NOT DELIVERED (%s): %s %s", errors or "no channel configured", alert.severity, alert.title)
+            why = ",".join(f"{channel}:{kind}" for channel, kind in errors.items()) or "no channel configured"
+            log.error("ALERT NOT DELIVERED (%s): %s %s", Safe(why), alert.severity, Safe(alert.title))  # code-authored
             raise AlertDeliveryError(f"no channel delivered the alert: {errors or 'none configured'}")
         return delivered
 

@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-Updated: 15 Dec 2026. Phase: **2 Identity, in progress** (Phase 1 complete, release v0.1.0).
+Updated: 16 Dec 2026. Phase: **MVP, release preparation** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged).
 
 A control is "implemented" only if this page links to the pull request whose CI run passed for it. Repo: https://github.com/MAYANK25K/nexus-ai
 
@@ -40,28 +40,28 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Demo process: `python -m nexus_api.web` runs the scheduler in the same process, so an approved restart reaches VERIFIED by itself | Slice demo test | https://github.com/MAYANK25K/nexus-ai/pull/33 |
 | Tool limits and run budgets: per-tool timeout, rate limit per tenant and tool, circuit breaker; iteration, tool-call and token budgets stop a run before it proposes anything; all audited; clear HTTP codes (429, 503, 504, 502, 422) | TOOL-02, TOOL-04 | https://github.com/MAYANK25K/nexus-ai/pull/35 |
 | Knowledge over the API: departments, documents, upload (size checked before reading the body, intake and parse), approval by a second person with fresh MFA, search with citations; searches audited without the query text; first retrieval baseline recorded | FILE-01, FILE-02, RAG-01 to 03 over HTTP | https://github.com/MAYANK25K/nexus-ai/pull/36 |
+| Clear HTTP status for tool limit and budget errors | TOOL-02, TOOL-04 | https://github.com/MAYANK25K/nexus-ai/pull/37 |
+| Signed audit anchors (Ed25519) and an auditor verifier that compares every chain with them, also on a restored backup | AUD-07, AUD-08 | https://github.com/MAYANK25K/nexus-ai/pull/38 |
+| Plain HTML screens without JavaScript: sign in and MFA, report an incident, investigate and request the restart, approve with a fresh TOTP code; all text escaped | WEB-02, plus the slice over HTTP | https://github.com/MAYANK25K/nexus-ai/pull/39 |
+| Supervisor (router, investigation, remediation) with strict reply schemas, a fixed route table, untrusted text in marked blocks, evidence check and one budget per run; a rule-based fake model by default, Ollama by setting | AI-01, 03, 06, 10, 11, 12, 13, TOOL-04 | https://github.com/MAYANK25K/nexus-ai/pull/40 |
 
 ## Not implemented yet (do not rely on these)
-- Phase 2b review and its open items: docs/PHASE_2B_REVIEW.md.
-- The fake model is not AI: it always routes to investigation, and the operator names the service and environment.
-- No cancel, no "request changes", no screen to resolve UNKNOWN (Phase 5); no screens at all yet (Phase 6).
-- Unknown executions the reconciler cannot settle are only audited; no alert and no screen to resolve them (Phase 5). The service being restarted is still the simulation.
+- Deferred by the MVP scope (docs/MVP_SCOPE.md): reranking, version conflict and staleness notes (Phase 3); ranked hypotheses, the full AI-01 to 13 set and an investigation baseline with a real model (Phase 4); the emergency approval path, which stays switched off, and the duplicate execution tabletop (Phase 5); visual design, keyboard audit, Playwright journeys and the React or Next.js frontend (Phase 6); Admin and Auditor screens and export (Phase 7); experiments, dashboards and regression gates (Phase 8); dynamic scans and an outside security review (Phase 9).
+- The default model is a rule-based fake, not AI; the operator names the service and environment. Ollama is tested only against a local stub. The service being restarted is a simulation.
+- No cancel, no "request changes", no screen to resolve UNKNOWN; an unknown execution the reconciler cannot settle is only audited.
 - Search uses an offline word-hash embedder; no real embedding model is chosen. Baseline (docs/release/retrieval_baseline_2026-12-15.json): recall@1 0.72 overall, 0.17 on paraphrases.
-- Parsing runs inside the upload request (up to 20 s); it should move to the job queue before real use.
+- Parsing runs inside the upload request (up to 20 s); no PDF parsing; the parser has a timeout but is not a real sandbox.
 - Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
-- Completing due MFA resets needs a scheduler; nothing runs it yet.
-- Anchors are local, unsigned and not yet compared with the database (AUD-07, D-13); the standalone verifier for auditors is Phase 7.
-- Tool limits and the breaker keep their state in process memory, per process. PDF parsing (uploads refuse PDF as UNSUPPORTED_YET). The parser has a timeout but is not a real sandbox.
-- Requests are marked EXPIRED only when someone acts on them; no sweeper.
-- Real agents, screens, evaluation (Phases 4 to 8; see docs/MVP_SCOPE.md for what is in the MVP).
-- Independent backup storage with object lock (decision D-13 is open). Dev backups are a local folder.
+- Tool limits and the circuit breaker keep their state in process memory, per process.
+- Anchors and backups are local folders (decision D-13 is open); audit key periods, revocation and the compromise drill (AUD-13) and the export verifier (AUD-11, AUD-14) are not built.
+- Logs go to stderr only, with no shipping or retention.
 - Real alert delivery is untested until a GitHub token and SMTP settings are supplied.
 - Required code-owner review is a repository setting, not yet turned on; with one developer it cannot be a second reviewer.
-- Backup contact person is not named (release blocker for later phases, see docs/OWNERS.md).
+- Backup contact person is not named (see docs/OWNERS.md).
 
 ## Known weaknesses
 - The rate limit is a fixed 5 failures per 15 minutes with no increasing delay, and a burst of parallel requests can get a few attempts past it. The client IP is the TCP peer; proxy headers are not trusted yet (Phase 9).
-- A user who never enrolled TOTP can enroll it with only a password session; for a newly promoted user a stolen password is then enough. Decide a stronger enrollment rule before Phase 2b.
+- A user who never enrolled TOTP can enroll it with only a password session; for a newly promoted user a stolen password is then enough. Decide a stronger enrollment rule before real users.
 - meteorjson 3.13.0 (via LangChain) has two open advisories of its own and maintenance ends 31 May 2027 (D-22).
 - The permission catalog is Python code, not the `permissions` table described in SECURITY_ARCHITECTURE.md.
 - Backup encryption uses RSA-OAEP + AES-GCM (pycryptodome) instead of the `age` tool proposed in the docs.
@@ -70,7 +70,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 See PHASE0_REVIEW_CHECKLIST.md, sections C and E.
 
 ## Next
-Phase 2b vertical slice. Built in parallel worktrees: tool gateway (TOOL-01, 03), approvals core (APR, MFA-06), audit anchor (AUD-12), and Phase 3 groundwork for safe uploads (FILE-01, 02); then execution and the end-to-end slice (SLICE-01 to 03).
+MVP release: README and demo script, restore drill on the release build, tag v1.0.0-mvp labelled "not independently reviewed".
 
 ## Log
 - 5 Dec 2026: Revision 3 written from the seven requested refinements.
@@ -80,3 +80,4 @@ Phase 2b vertical slice. Built in parallel worktrees: tool gateway (TOOL-01, 03)
 - 8 to 15 Dec 2026: Phase 2 steps 2.1 to 2.3 (identity core, sessions, TOTP MFA) and the orjson dependency fix.
 - 15 Dec 2026: Phase 2 step 2.4, the HTTP API.
 - 15 Dec 2026: Phase 2 steps 2.5 (audit chain) and 2.6 (MFA reset, reauthentication). Phase 2 exit gate met; tagged v0.2.0.
+- 16 Dec 2026: auditor verifier, plain screens and supervisor merged; structured logs and MVP polish.
