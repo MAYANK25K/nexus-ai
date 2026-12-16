@@ -77,7 +77,8 @@ export default function Audit({ me }: { me: Me }) {
         <tbody>{shown.map((e) => (
           <Fragment key={e.seq}>
             <tr data-row onClick={() => setOpen(open === e.seq ? null : e.seq)}>
-              <td><button type="button" className="rowbtn" aria-expanded={open === e.seq}>{e.seq}</button></td>
+              <td><button type="button" className="rowbtn" aria-expanded={open === e.seq}
+                aria-label={`Event ${e.seq}, ${auditName(e.action)}`}>{e.seq}</button></td>
               <td><time dateTime={e.at}>{when(e.at)}</time></td>
               <td title={e.actor ?? undefined}>{e.actor ? person(e.actor) : e.actor_id ? 'Someone who has left' : 'NEXUS'}</td>
               <td>{auditName(e.action)}</td>

@@ -293,6 +293,55 @@ test('a manager sees no portal before the sign-in code, an employee needs none',
   expect(await screen.findByRole('heading', { name: 'How can we help, Mina?' })).toBeTruthy()
 })
 
+// Recovery codes
+const SPARE = 'ABCDE-FGHIJ-KLMNO-PQRST'
+async function lostPhone() {
+  answers['GET /me'] = me('MANAGER', { mfa_verified: false })
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Your sign-in code' })
+  await user.click(screen.getByRole('button', { name: 'Lost your phone? Use a recovery code' }))
+  await screen.findByRole('heading', { name: 'Use a recovery code' })
+  return user
+}
+
+test('a recovery code signs in, and the next step is the setup of a new phone', async () => {
+  const user = await lostPhone()
+  const go = screen.getByRole('button', { name: 'Continue' })
+  await user.type(screen.getByLabelText('Recovery code'), 'ABCDE-FGHIJ')
+  expect(go).toHaveProperty('disabled', true)
+  await user.type(screen.getByLabelText('Recovery code'), '-KLMNO-PQRST')
+  expect(go).toHaveProperty('disabled', false)
+  // the server has revoked the phone, so the page now sees an account without one
+  answers['POST /auth/mfa/recovery'] = () => {
+    answers['GET /me'] = me('MANAGER', { mfa_verified: false, mfa_enrolled: false })
+    return { mfa_verified: false, csrf_token: 'token-9' }
+  }
+  await user.click(go)
+  await screen.findByRole('heading', { name: 'Set up your sign-in code' })
+  const call1 = sent.find((s) => s.path === '/auth/mfa/recovery')!
+  expect(call1.method).toBe('POST')
+  expect(call1.body).toEqual({ code: SPARE })
+})
+
+test('a wrong recovery code gets a plain message and nothing else happens', async () => {
+  const user = await lostPhone()
+  answers['POST /auth/mfa/recovery'] = reply(401, { code: 'MFA_INVALID' })
+  await user.type(screen.getByLabelText('Recovery code'), SPARE)
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  const alert = await screen.findByText(/recovery code is not right/)
+  expect(alert.textContent).not.toContain('Wait for the next code')
+  expect(screen.getByRole('heading', { name: 'Use a recovery code' })).toBeTruthy()
+  expect(posts()).toEqual(['/auth/mfa/recovery'])
+})
+
+test('from the recovery code a person can go back to the 6-digit code', async () => {
+  const user = await lostPhone()
+  await user.click(screen.getByRole('button', { name: 'Back to the 6-digit code' }))
+  expect(await screen.findByRole('heading', { name: 'Your sign-in code' })).toBeTruthy()
+  expect(screen.queryByLabelText('Recovery code')).toBeNull()
+})
+
 test('nothing secret is kept in browser storage', async () => {
   answers['GET /me'] = me('EMPLOYEE')
   answers['GET /incidents'] = { incidents: [], everyone: false }
@@ -367,6 +416,7 @@ async function audited(c: AuditCheck) {
 test('the audit portal says verified only with outside proof, and marks what is not covered yet', async () => {
   await audited(check({}))
   expect(screen.getByText('Record verified')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Event 2, Role changed' })).toBeTruthy()
   expect(screen.getAllByText('✓ Anchored')).toHaveLength(1)
   expect(screen.getAllByText('● Not yet anchored')).toHaveLength(1)
   for (const c of [check({ anchors: 'NOT_ANCHORED', last_anchored_seq: null }), check({ anchors: 'TRUST_LIST_UNREADABLE', last_anchored_seq: null }),

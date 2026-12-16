@@ -98,7 +98,10 @@ function Password({ onDone }: { onDone: () => Promise<void> }) {
 
 function Code({ onDone }: { onDone: () => Promise<void> }) {
   const [code, setCode] = useState('')
+  const [lost, setLost] = useState(false)
+  const [spare, setSpare] = useState('')
   const { busy, error, run } = useSubmit()
+  const again = useSubmit()
   const submit = run(async () => {
     try {
       await call('POST', '/auth/mfa/verify', { code })
@@ -108,6 +111,35 @@ function Code({ onDone }: { onDone: () => Promise<void> }) {
     }
     await onDone()
   })
+  // The server ignores dashes and capitals and wants exactly 20 letters and digits, so the button waits for that.
+  const spareReady = spare.replace(/[^a-z0-9]/gi, '').length === 20
+  const useSpare = again.run(async () => {
+    try {
+      await call('POST', '/auth/mfa/recovery', { code: spare.trim() })
+    } catch (e) {
+      setSpare('')
+      // The server answers with the same code for a wrong sign-in code, but the advice differs.
+      throw e instanceof ApiError && e.code === 'MFA_INVALID' ? new ApiError('RECOVERY_INVALID', e.status) : e
+    }
+    // The server has now removed the old phone, so the next screen is the setup of a new one.
+    await onDone()
+  })
+  if (lost) {
+    return (
+      <form onSubmit={useSpare}>
+        <h1>Use a recovery code</h1>
+        <p className="lead">Type one of the recovery codes you saved. Each code works once. Afterwards you set up your
+          sign-in code on a new phone. No codes left? Ask your administrator for help.</p>
+        <label className="lb" htmlFor="spare">Recovery code</label>
+        <input id="spare" className="field mono" autoComplete="off" autoCapitalize="characters" spellCheck={false}
+          maxLength={64} autoFocus value={spare} onChange={(e) => setSpare(e.target.value)}
+          aria-describedby="spare-error" />
+        <Problem text={again.error} id="spare-error" />
+        <button className="btn pri" disabled={again.busy || !spareReady}>Continue</button>
+        <button type="button" className="link" onClick={() => setLost(false)}>Back to the 6-digit code</button>
+      </form>
+    )
+  }
   return (
     <form onSubmit={submit}>
       <h1>Your sign-in code</h1>
@@ -115,6 +147,7 @@ function Code({ onDone }: { onDone: () => Promise<void> }) {
       <CodeInput label="Code" value={code} onChange={setCode} describedBy="code-error" autoFocus />
       <Problem text={error} id="code-error" />
       <button className="btn pri" disabled={busy || code.length !== 6}>Continue</button>
+      <button type="button" className="link" onClick={() => setLost(true)}>Lost your phone? Use a recovery code</button>
     </form>
   )
 }

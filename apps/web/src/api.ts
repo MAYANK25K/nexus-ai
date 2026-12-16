@@ -74,6 +74,7 @@ const MESSAGES: Record<string, string> = {
   OFFLINE: 'The server did not answer. Nothing was changed as far as we know. Check the state before trying again.',
   INVALID_CREDENTIALS: 'The email address or the password is not right.',
   MFA_INVALID: 'That code is not right, or it was already used. Wait for the next code.',
+  RECOVERY_INVALID: 'That recovery code is not right, or it was already used. Try another one.',
   MFA_REQUIRED: 'This needs a new code from your authenticator.',
   REAUTH_REQUIRED: 'This needs your password and a new code.',
   RATE_LIMITED: 'Too many tries. Wait a few minutes.',
