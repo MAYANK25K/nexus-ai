@@ -27,6 +27,10 @@ def keygen(folder: Path, passphrase: str) -> AnchorSigner:
     if not passphrase:
         raise ValueError("a passphrase is required for the private key")
     folder.mkdir(parents=True, exist_ok=True)
+    # Look for both first. A new private key next to an old trust list would sign copies that nobody trusts.
+    for name in ("anchor_signing_private.pem", "anchor_trust_list.json"):
+        if (folder / name).exists():
+            raise FileExistsError(f"{folder / name} already exists")
     key = ECC.generate(curve="Ed25519")
     pem = key.export_key(format="PEM", passphrase=passphrase, protection="PBKDF2WithHMAC-SHA512AndAES256-CBC")
     signer = AnchorSigner.from_pem(pem.encode("ascii"), passphrase)

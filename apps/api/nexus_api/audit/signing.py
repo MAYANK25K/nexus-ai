@@ -24,9 +24,9 @@ from Crypto.Signature import eddsa  # nosec B413
 from nexus_api.audit.chain import canonical
 
 ALG = "ed25519"
-FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
+FINGERPRINT = re.compile(r"^[0-9a-f]{64}\Z")
 ANCHOR_KEY_ID = re.compile(r"^[0-9a-f]{16}$")
-SIG = re.compile(r"^[A-Za-z0-9+/]{86}==$")  # 64 bytes in base64
+SIG = re.compile(r"^[A-Za-z0-9+/]{86}==\Z")  # 64 bytes in base64
 
 
 class AnchorKeyError(Exception):
@@ -109,6 +109,8 @@ def load_trust_list(path) -> dict:
             raise AnchorKeyError("TRUST_LIST_FORMAT")
         try:
             raw = base64.b64decode(str(entry.get("public_key", "")), validate=True)
+            if len(raw) != 32:  # the import below would also take an Ed448 key, which we never use
+                raise ValueError("not an Ed25519 key")
             key = eddsa.import_public_key(raw)
         except (ValueError, binascii.Error) as exc:
             raise AnchorKeyError("TRUST_LIST_KEY") from exc

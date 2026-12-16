@@ -19,6 +19,8 @@ import sys
 import uuid
 from pathlib import Path
 
+import psycopg
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "apps" / "api")]
 
@@ -53,7 +55,7 @@ def main(argv=None) -> int:
     except AnchorKeyError as exc:
         print(f"audit anchors: trust list or key problem: {exc.code}", file=sys.stderr)
         return EXIT_ERROR
-    except (OSError, KeyError, RuntimeError) as exc:  # a missing folder or setting
+    except (OSError, KeyError, RuntimeError, psycopg.Error) as exc:  # no folder, setting or database
         print(f"audit anchors: cannot run: {type(exc).__name__}", file=sys.stderr)
         return EXIT_ERROR
 

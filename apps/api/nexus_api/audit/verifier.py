@@ -77,9 +77,14 @@ def read_anchor_dir(directory) -> tuple[list, list]:
                 continue
             try:
                 records.append((f"{path.name}:{number}", json.loads(raw.decode("ascii"))))
-            except (ValueError, UnicodeDecodeError):
+            except (ValueError, RecursionError):  # RecursionError: thousands of nested brackets
                 rejected.append(Rejected(f"{path.name}:{number}", "", "UNREADABLE"))
     return records, rejected
+
+
+def _printable(text: str) -> str:
+    """Refused records can come from an attacker. Control characters in them could hide lines on the auditor's screen."""
+    return "".join(c if c.isprintable() else "?" for c in text)
 
 
 def _parse_time(value) -> datetime:
@@ -120,7 +125,7 @@ def verify_against_anchors(conn, records, trusted: dict, keys: Optional[chain.Au
             code = "MALFORMED"  # a good signature does not make the content valid
         if code is not None:
             run_id = record.get("run_id") if isinstance(record, dict) else ""
-            report.rejected.append(Rejected(where, str(run_id or "")[:36], code))
+            report.rejected.append(Rejected(where, _printable(str(run_id or "")[:36]), code))
             continue
         report.trusted_anchors += 1
         periods.add(period_start)

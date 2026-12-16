@@ -7,6 +7,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import secrets
 import subprocess
 import sys
@@ -129,6 +130,12 @@ def test_trust_list_loads_and_refuses_bad_files(tmp_path):
              "TRUST_LIST_EMPTY": {"version": 1, "keys": []},
              "TRUST_LIST_FORMAT": {"keys": [s.trust_entry()]},
              "TRUST_LIST_KEY": {"version": 1, "keys": [{**s.trust_entry(), "public_key": "!!"}]}}
+    raw448 = ECC.generate(curve="Ed448").public_key().export_key(format="raw")
+    ed448 = tmp_path / "ed448.json"
+    ed448.write_text(json.dumps({"version": 1, "keys": [{"fingerprint": signing.fingerprint(raw448),
+                                                         "public_key": base64.b64encode(raw448).decode()}]}))
+    with pytest.raises(signing.AnchorKeyError, match="TRUST_LIST_KEY"):
+        signing.load_trust_list(ed448)
     for code, data in cases.items():
         path = tmp_path / f"{code}.json"
         path.write_text(json.dumps(data))
@@ -187,6 +194,10 @@ def test_keygen_never_overwrites(tmp_path):
     keygen(tmp_path, "pw")
     with pytest.raises(FileExistsError):
         keygen(tmp_path, "pw")
+    (tmp_path / "anchor_signing_private.pem").unlink()  # the old trust list is still there
+    with pytest.raises(FileExistsError):
+        keygen(tmp_path, "pw")
+    assert not (tmp_path / "anchor_signing_private.pem").exists()
 
 
 # Comparison with the copies
@@ -277,12 +288,25 @@ def test_read_anchor_dir_lists_unreadable_lines(tmp_path):
     assert len(records) == 1 and [r.code for r in rejected] == ["UNREADABLE"]
     with pytest.raises(FileNotFoundError):
         verifier.read_anchor_dir(tmp_path / "missing")
+    (tmp_path / "anchors-9999-12-31.jsonl").write_bytes(b"[" * 200_000)
+    assert [r.code for r in verifier.read_anchor_dir(tmp_path)[1]] == ["UNREADABLE"] * 2
+
+
+def test_a_refused_record_cannot_send_control_codes_to_the_screen():
+    rep = run(FakeDb(), [{"run_id": "\x1b[2Jgone", "signed": False}], trust(new_signer()))
+    assert rep.rejected[0].run_id == "?[2Jgone"
 
 
 def test_cli_usage_errors_exit_1(tmp_path):
     out = subprocess.run([sys.executable, str(ROOT / "tools" / "verify_audit_anchors.py"), "--anchors", str(tmp_path),
                           "--trust-list", str(tmp_path / "missing.json")], capture_output=True, text=True, timeout=60)
     assert out.returncode == 1 and "TRUST_LIST_UNREADABLE" in out.stderr
+    good = tmp_path / "trust.json"
+    good.write_text(json.dumps({"version": 1, "keys": [new_signer().trust_entry()]}))
+    out = subprocess.run([sys.executable, str(ROOT / "tools" / "verify_audit_anchors.py"), "--anchors", str(tmp_path),
+                          "--trust-list", str(good)], capture_output=True, text=True, timeout=60,
+                         env={**os.environ, "POSTGRES_PORT": "9", "NEXUS_AUDIT_VERIFY_PASSWORD": "x"})
+    assert out.returncode == 1 and "cannot run: " in out.stderr and "Traceback" not in out.stderr
 
 
 @pytest.fixture(autouse=True)

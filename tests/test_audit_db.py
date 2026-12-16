@@ -293,6 +293,7 @@ def test_aud09_command_line_verifier_exits_nonzero_on_tampering(keys, cid):
     bad = run()
     assert bad.returncode == 3, bad.stderr  # changed, and no alert channel is set up
     assert "NOT be delivered" in bad.stderr
+    assert str(cid) in bad.stderr and "HASH_MISMATCH" in bad.stderr  # the alert is lost, so say here what was found
 
 
 def test_aud10_no_secrets_or_personal_data_reach_the_audit_log(env):
