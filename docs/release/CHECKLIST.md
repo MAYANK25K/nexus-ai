@@ -5,7 +5,7 @@ approved for real customers or real data: every line below that is not done bloc
 
 | Gate | Evidence (CI run, file or report) | Done |
 |---|---|---|
-| All required CI checks green (isolation, approval, duplicate execution, journeys, scanners, TRACE-01) | The checks of the release pull request and of `main` after its merge. Journeys are HTTP tests (`tests/test_screens_db.py`) and a manual run in headless Chrome on a fresh copy; Playwright journeys are deferred | [x] |
+| All required CI checks green (isolation, approval, duplicate execution, journeys, scanners, TRACE-01) | The checks of [PR #43](https://github.com/MAYANK25K/nexus-ai/pull/43) and of `main` after its merge. Journeys are HTTP tests (`tests/test_screens_db.py`) and a manual run in headless Chrome on a fresh copy; Playwright journeys are deferred | [x] |
 | verify_audit_chain clean on the release candidate | `python tools/demo.py verify` on a fresh demo database after the full journey: chains match the signed anchors; a hand-made edit was reported as tampering and, once undone, matched again | [x] |
 | Restore test passed (OPS-02) with timings recorded | [restore-log.md](../ops/restore-log.md), row of 2026-12-16 (throwaway drill key). The drill's department check was wrong and is fixed in this release | [x] |
 | Secret rotation drill for this release's secret (OPS-03) | Not done | [ ] |
