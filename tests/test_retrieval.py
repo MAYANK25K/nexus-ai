@@ -1,4 +1,4 @@
-"""Phase 3 retrieval units, no database: chunking, embedders, the Python leak check (RAG-01, RAG-03 layer 3)."""
+"""Search without a database: cutting text, both embedders, and the last check in Python."""
 import json
 import math
 import threading
@@ -25,7 +25,7 @@ def code_of(fn, *args, **kw):
     return exc.value.code
 
 
-# ---- chunking -----------------------------------------------------------------------------------------------
+# Chunking
 def test_chunks_are_bounded_ordered_and_clean():
     text = "Title\r\n\r\n" + "\n\n".join(f"Paragraph {i} " + "word " * 50 for i in range(30)) + "\x00\x07end"
     chunks = chunk_text(text, max_chars=400)
@@ -44,7 +44,7 @@ def test_chunking_refuses_absurd_documents(monkeypatch):
     assert code_of(clean_text, b"bytes") == "BAD_TEXT"
 
 
-# ---- embedders ----------------------------------------------------------------------------------------------
+# Embedders
 def cosine(a, b):
     return sum(x * y for x, y in zip(a, b))
 
@@ -117,7 +117,7 @@ def test_ollama_is_off_unless_configured_and_refuses_odd_urls(monkeypatch):
         OllamaEmbedder("http://h", "Bad Model!")
 
 
-# ---- layer 3: the Python leak check -------------------------------------------------------------------------
+# The last check in Python
 def test_rag01_enforce_fails_closed_on_another_department_or_tenant():
     good = row()
     hits = enforce([good], T, frozenset({OPS}))

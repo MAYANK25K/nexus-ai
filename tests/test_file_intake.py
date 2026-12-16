@@ -1,6 +1,6 @@
-"""Phase 3 groundwork: FILE-01 (intake validation) and FILE-02 (quarantined parser), no database needed.
+"""Upload checks and the separate parser, without a database.
 
-Malicious files are built in memory. The parser tests run the real worker in a real subprocess.
+The hostile files are built in memory. The parser tests start the real worker process.
 """
 import io
 import os
@@ -46,7 +46,7 @@ def rejected(data, name="a.docx"):
     return err.value.code
 
 
-# ---------------------------------------------------------------- FILE-01
+# Checking an upload
 def test_file01_good_files_are_accepted_and_typed_from_bytes():
     assert validate_upload("héllo\nworld".encode(), "notes.txt").media_type == "text/plain"
     assert validate_upload(b"# Title", "runbook.md").media_type == "text/markdown"
@@ -193,7 +193,7 @@ def test_file01_upload_dir_fails_closed(monkeypatch, tmp_path):
     assert intake.upload_dir() == tmp_path
 
 
-# ---------------------------------------------------------------- FILE-02 (real subprocess)
+# Reading a file in a separate process
 def stored(tmp_path, data):
     path = tmp_path / f"{uuid.uuid4()}.quarantine"
     path.write_bytes(data)
@@ -239,7 +239,6 @@ def test_file02_exit_zero_with_invalid_utf8_is_a_failure(tmp_path):
 
 
 def test_file02_worker_runs_isolated():
-    # the worker is started with -I: a hostile PYTHONPATH and environment are ignored
     prog = "import sys; sys.stdout.write(str(sys.flags.isolated))"
     result = parse_file(__file__, "text/plain", command=[sys.executable, "-I", "-c", prog])
     assert result.ok and result.text == "1"

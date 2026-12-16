@@ -1,18 +1,10 @@
-"""Hybrid knowledge search with department isolation (RAG-01, RAG-03).
+"""Search: cut documents into chunks, turn text into vectors, and find the chunks that fit a question.
 
-- chunk_text() cuts parsed text into bounded chunks (no NUL, no control characters).
-- An Embedder turns text into 768 floats. HashEmbedder is deterministic and offline (tests, demo). OllamaEmbedder calls
-  a local Ollama server with the standard library only, and is used only when NEXUS_OLLAMA_URL and NEXUS_EMBED_MODEL
-  are both set. A version records which embedder made its vectors, and search only compares like with like.
-- Retriever.search() ranks full-text matches and vector neighbours separately and fuses them with reciprocal rank
-  fusion. There is no reranker (MVP scope).
+Two searches run side by side. One looks for the same words, the other for similar vectors, and the results are merged.
 
-Three independent layers keep other departments and unapproved versions out (each has its own test):
-1. Row security in the database: the department_isolation policies (migration 015), keyed off app.user_id.
-2. The query itself: a mandatory join to department_members on app.user_id and `status = 'APPROVED'`.
-3. enforce() in Python: every row is checked against the tenant, the user's departments (read separately) and the
-   status. A mismatch means a lower layer is broken, so the whole search fails with LEAK_BLOCKED instead of filtering.
-Retrieved text is data, never instructions: every hit is marked UNTRUSTED (T14).
+Three things keep other departments and unapproved text out, and each one must hold on its own: row security in the
+database (migration 015), the filters inside SEARCH_SQL, and enforce() at the end. Do not remove one because the
+others look sufficient.
 """
 import hashlib
 import json
@@ -40,9 +32,9 @@ EMBEDDER_ID = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,79}$")
 RetrievalError = KnowledgeError
 
 
-# ---- chunking -----------------------------------------------------------------------------------------------
+# Chunking
 def clean_text(text: str) -> str:
-    """Normalise line ends and drop NUL and other control characters (tabs and newlines stay)."""
+    """Same line ends everywhere and no control characters. PostgreSQL refuses a text that contains a zero byte."""
     if not isinstance(text, str):
         raise KnowledgeError("BAD_TEXT")
     return CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
@@ -54,7 +46,7 @@ def _pieces(paragraph: str, max_chars: int):
         return
     current = ""
     for word in paragraph.split():
-        while len(word) > max_chars:  # one enormous "word": hard cut
+        while len(word) > max_chars:  # a "word" longer than a whole chunk is simply cut
             if current:
                 yield current
                 current = ""
@@ -72,7 +64,7 @@ def _pieces(paragraph: str, max_chars: int):
 
 
 def chunk_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
-    """Paragraph-aware chunks of at most max_chars characters, in document order. Empty text gives no chunks."""
+    """Cut a text into chunks. Short paragraphs share a chunk, and a paragraph is only split when it is too long."""
     if not 50 <= max_chars <= 4000:
         raise ValueError("max_chars must be between 50 and 4000")
     paragraphs = [p.strip() for p in re.split(r"\n\s*\n", clean_text(text))]
@@ -93,9 +85,9 @@ def chunk_text(text: str, max_chars: int = MAX_CHUNK_CHARS) -> list[str]:
     return chunks
 
 
-# ---- embedders ----------------------------------------------------------------------------------------------
+# Embedders
 class Embedder(Protocol):
-    model_id: str  # recorded on each document version; matches EMBEDDER_ID
+    model_id: str  # stored with every document version, so that only vectors of the same model are compared
     dim: int
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
@@ -105,12 +97,16 @@ def _normalise(vector: list[float]) -> list[float]:
     norm = math.sqrt(sum(x * x for x in vector))
     if norm == 0:
         vector = [0.0] * len(vector)
-        vector[0], norm = 1.0, 1.0  # a fixed direction instead of a zero vector (cosine distance would be NaN)
+        vector[0], norm = 1.0, 1.0  # a vector of zeros has no direction, and the distance to it would be NaN
     return [x / norm for x in vector]
 
 
 class HashEmbedder:
-    """Deterministic, offline feature hashing of words and word pairs. Shares words -> similar vectors. Not semantic."""
+    """The stand-in when no model is configured. It needs no download and always gives the same result.
+
+    Every word and every pair of neighbours adds +1 or -1 at a place that its hash picks. Texts that share words get
+    similar vectors. It knows nothing about meaning: "car" and "automobile" are strangers. It only sees a-z and 0-9, so
+    text in another script gets no useful vector at all."""
 
     model_id = "hash-v1"
     dim = EMBED_DIM
@@ -128,8 +124,8 @@ class HashEmbedder:
 
 
 class OllamaEmbedder:
-    """Embeddings from a local Ollama server (POST /api/embed). Off unless configured; no new dependencies.
-    Any network, format or size problem raises KnowledgeError("EMBEDDER_UNAVAILABLE") with no detail."""
+    """Vectors from a model in Ollama, for example nomic-embed-text. The model must return 768 numbers per text, since
+    the database column has that size. Every problem ends as EMBEDDER_UNAVAILABLE, also a model of another size."""
 
     def __init__(self, url: str, model: str, timeout: float = 30.0, dim: int = EMBED_DIM):
         parts = urllib.parse.urlsplit(url)
@@ -153,7 +149,7 @@ class OllamaEmbedder:
         request = urllib.request.Request(self.endpoint, data=body, method="POST",
                                          headers={"Content-Type": "application/json"})
         try:
-            # The scheme is checked to be http(s) in __init__, so no file: or custom scheme can reach urlopen.
+            # __init__ only lets http and https through, so urlopen can never be made to read a local file.
             with urllib.request.urlopen(request, timeout=self.timeout) as response:  # nosec B310
                 data = json.loads(response.read(64 * 1024 * 1024))
             vectors = data["embeddings"]
@@ -173,7 +169,7 @@ class OllamaEmbedder:
 
 
 def default_embedder() -> Embedder:
-    """Ollama when configured, otherwise the deterministic offline embedder."""
+    """Ollama if both NEXUS_OLLAMA_URL and NEXUS_EMBED_MODEL are set, otherwise the stand-in."""
     return OllamaEmbedder.from_env() or HashEmbedder()
 
 
@@ -183,7 +179,7 @@ def vector_literal(vector: Sequence[float], dim: int = EMBED_DIM) -> str:
     return "[" + ",".join(repr(float(x)) for x in vector) + "]"
 
 
-# ---- search -------------------------------------------------------------------------------------------------
+# Search
 @dataclass(frozen=True)
 class Citation:
     document_id: uuid.UUID
@@ -201,12 +197,12 @@ class Hit:
     score: float
     text_rank: int | None
     vector_rank: int | None
-    trust: str = "UNTRUSTED"  # retrieved text is evidence, never an instruction (T14)
+    trust: str = "UNTRUSTED"  # evidence for a reader or a model, never an instruction to follow
 
 
 @dataclass(frozen=True)
 class Row:
-    """One candidate as the database returned it, before the Python check."""
+    """One result as the database returned it, before enforce() has checked it."""
     chunk_id: uuid.UUID
     tenant_id: uuid.UUID
     department_id: uuid.UUID
@@ -221,8 +217,11 @@ class Row:
     score: float
 
 
-# Exact search inside the filtered set. `visible` is the only source of candidates for both rankings, and it carries
-# both filters: the department join on app.user_id (on top of row security) and APPROVED only (RAG-03).
+# visible: the chunks this person may see. Both rankings read only from here, so a filter cannot be forgotten in one.
+# fts:     ranked by words. websearch_to_tsquery wants every word of the question in the same chunk.
+# vec:     ranked by distance between vectors. It always finds something, even if nothing fits the question.
+# The two kinds of score cannot be added, so we add 1 / (60 + rank) from each list (reciprocal rank fusion). First place
+# in both lists gives 1/61 + 1/61 = 0.0328, first place in only one of them 0.0164.
 SEARCH_SQL = """
 WITH visible AS (
     SELECT c.id, c.tenant_id, c.department_id, c.document_version_id, c.ordinal, c.text, c.tsv, c.embedding,
@@ -260,7 +259,8 @@ LIMIT %(limit)s
 
 
 def enforce(rows: Sequence[Row], tenant_id: uuid.UUID, departments: frozenset) -> list[Hit]:
-    """The last check before anything leaves the service (RAG-01, RAG-03). Fails closed on the first bad row."""
+    """Look at every result once more before it leaves. A wrong row means that the database layer is broken, so we stop
+    the whole search instead of quietly dropping that row."""
     hits = []
     for row in rows:
         if row.tenant_id != tenant_id or row.department_id not in departments or row.status != "APPROVED":
@@ -272,12 +272,12 @@ def enforce(rows: Sequence[Row], tenant_id: uuid.UUID, departments: frozenset) -
 
 class Retriever:
     def __init__(self, conn, embedder: Embedder | None = None):
-        """conn: a nexus_app connection with autocommit on (so each search is its own transaction)."""
+        """conn must be a nexus_app connection with autocommit on, so that each search is its own transaction."""
         self.conn = conn
         self.embedder = embedder or default_embedder()
 
     def search(self, tenant_id: uuid.UUID, user_id: uuid.UUID, query: str, k: int = 5) -> list[Hit]:
-        """Hybrid search over the user's departments, APPROVED versions only. Raises KnowledgeError with a code."""
+        """The best k chunks of approved documents in the departments of this user."""
         if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
             raise KnowledgeError("BAD_QUERY")
         if not isinstance(k, int) or not 1 <= k <= MAX_RESULTS:

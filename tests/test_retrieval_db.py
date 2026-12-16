@@ -1,8 +1,7 @@
-"""Phase 3 knowledge retrieval against a real PostgreSQL: RAG-01, RAG-02, RAG-03 and the seeded runbook.
+"""Search, approval and download against a real PostgreSQL.
 
-Each layer of department isolation is tested on its own: the row-security policy (raw queries as nexus_app), the
-search query (run as the superuser, which bypasses row security, so only the query's own join and status filter act),
-and the Python check (tests/test_retrieval.py). Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Three layers keep departments apart, and each one is tested with the others switched off: row security with plain
+queries, the search query as superuser, and the check in Python (in test_retrieval.py).
 """
 import os
 import sys
@@ -78,7 +77,7 @@ def new_user(tenant, role):
 
 
 class Org:
-    """Tenant A with departments OPS and FIN, tenant B with its own copy of the OPS runbook."""
+    """Tenant A with the departments Ops and Fin, and tenant B with its own copy of the Ops runbook."""
 
     def __init__(self, conn, keys):
         self.svc = KnowledgeService(conn, keys, HashEmbedder())
@@ -141,7 +140,7 @@ def events(tenant, action):
                                 tenant, action)]
 
 
-# ---- RAG-01: other departments never appear -----------------------------------------------------------------
+# Other departments never appear
 def test_rag01_search_returns_only_the_users_departments(org):
     ops_hits = org.retriever.search(org.a, org.ops_user, QUERY, k=20)
     assert ops_hits and {h.department_id for h in ops_hits} == {org.ops}
@@ -163,7 +162,7 @@ def test_rag01_other_tenant_never_appears_and_a_foreign_member_is_refused(org):
 
 
 def test_rag01_row_security_alone_hides_other_departments(org, conn):
-    """Layer 1: raw queries as nexus_app, with no join and no Python check."""
+    """Plain queries as nexus_app, so nothing but the policies can hide the rows."""
     with conn.transaction():
         scope(conn, org.a, org.ops_user)
         depts = {r[0] for r in conn.execute("SELECT DISTINCT department_id FROM chunks").fetchall()}
@@ -192,7 +191,7 @@ def test_rag01_row_security_refuses_writes_into_another_department(org, conn):
 
 
 def test_rag01_search_query_alone_filters_departments_and_status(org):
-    """Layer 2: the search SQL run by the superuser (row security bypassed): its own join and filter must hold."""
+    """The superuser ignores row security, so here only the filters inside the query are left."""
     embedding = vector_literal(HashEmbedder().embed([QUERY])[0])
     with connect_admin() as a:
         a.execute("SET search_path = app")
@@ -210,7 +209,7 @@ def test_rag01_removing_a_member_takes_effect_on_the_next_search(org):
     assert org.retriever.search(org.a, org.ops_user, QUERY) == []
 
 
-# ---- RAG-03: only APPROVED versions --------------------------------------------------------------------------
+# Only APPROVED versions
 def test_rag03_draft_is_never_retrieved_until_approved(org):
     assert "DRAFTCANARY" not in texts(org.retriever.search(org.a, org.admin1, "DRAFTCANARY deleting database", k=20))
     org.svc.approve_version(org.a, org.admin2, org.draft_v1)
@@ -245,7 +244,7 @@ def test_rag03_versions_are_immutable_and_status_only_moves_forward(org, conn):
         with conn.transaction():
             scope(conn, org.a, org.admin1)
             conn.execute("UPDATE document_versions SET content = 'poisoned' WHERE id = %s", (org.ops_v1,))
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # the trigger stops even the owner
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # the trigger stops even the superuser
         admin("UPDATE app.document_versions SET content = 'poisoned' WHERE id = %s", org.ops_v1)
     org.svc.retire_version(org.a, org.admin1, org.ops_v1)
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
@@ -266,7 +265,7 @@ def test_rag03_vectors_of_another_embedder_are_not_compared(org, conn, keys):
     assert "OTHERCANARY" in texts(Retriever(conn, Other()).search(org.a, org.ops_user, "OTHERCANARY", k=20))
 
 
-# ---- RAG-02: download rechecks permission ---------------------------------------------------------------------
+# Download rechecks permission
 def test_rag02_download_rechecks_department_on_every_request(org, keys):
     doc = org.svc.download(org.a, org.ops_user, org.ops_doc)
     assert (doc.content, doc.version, doc.department_id, doc.trust) == (OPS_TEXT, 1, org.ops, "UNTRUSTED")
@@ -285,7 +284,7 @@ def test_rag02_download_rechecks_department_on_every_request(org, keys):
 
 
 def test_rag02_download_layers_hold_without_row_security(org, keys):
-    """The superuser bypasses row security: the download query and the Python recheck must still refuse."""
+    """Again as superuser: the query and the check in Python have to refuse without help from row security."""
     from nexus_api.knowledge.documents import DOWNLOAD_SQL
     with connect_admin() as a:
         a.autocommit = True
@@ -307,7 +306,7 @@ def test_rag02_download_refuses_a_role_without_knowledge_read(org, monkeypatch):
     assert code_of(org.retriever.search, org.a, org.ops_user, QUERY) == "FORBIDDEN"
 
 
-# ---- audit and seed ------------------------------------------------------------------------------------------
+# Audit and seed
 def test_approvals_and_changes_are_audited_with_ids_only(org, keys):
     approved = events(org.a, "DOCUMENT_VERSION_APPROVED")
     assert {"document_id": str(org.ops_doc), "version": 1, "retired": 0} in approved
@@ -336,7 +335,7 @@ def test_seeded_runbook_is_approved_searchable_and_idempotent(conn, keys):
 
 
 def test_setup_moves_a_pre_existing_vector_extension_into_app(env):
-    """A database created before Phase 3 can hold pgvector in schema public; setup must still work on it."""
+    """On an older database pgvector may sit in the schema public. Setup has to move it and carry on."""
     import subprocess
     name = f"nexus_vec_{uuid.uuid4().hex[:8]}"
     with connect_admin() as a:

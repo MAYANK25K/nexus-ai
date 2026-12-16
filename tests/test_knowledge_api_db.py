@@ -1,7 +1,5 @@
-"""Phase 3 MVP over HTTP: upload -> parse -> DRAFT version -> approval -> search (FILE-01, FILE-02, RAG-01 to 03).
-
-Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
-"""
+"""The knowledge routes from end to end: upload, draft, approval, search. Needs a real PostgreSQL (see REQUIRE_DB in
+test_file_intake_db.py)."""
 import asyncio
 import io
 import uuid
@@ -51,7 +49,7 @@ def audit(tenant, action):
 
 
 class Org:
-    """Tenant A: department Ops (author, approver, reader) and an ORG_ADMIN outside it; tenant B with its own admin."""
+    """One tenant with the department Ops, an admin who is not in that department, and an admin of another tenant."""
 
     def __init__(self, w, tmp_path):
         self.w = w
@@ -95,7 +93,7 @@ def versions_of(doc):
     return admin_rows("SELECT id, status, file_id FROM app.document_versions WHERE document_id = %s", doc)
 
 
-# ---- the whole flow -----------------------------------------------------------------------------------------
+# The whole flow
 def test_upload_makes_a_draft_that_is_searchable_only_after_approval(org):
     r = upload(org.author, org.doc, GOOD_TEXT.encode())
     assert r.status_code == 201, r.text
@@ -135,7 +133,7 @@ def test_docx_upload_is_parsed_in_the_subprocess_into_a_draft(org):
     assert content == "DOCXCANARY restart ledger-sync"
 
 
-# ---- FILE-01 and FILE-02 over HTTP --------------------------------------------------------------------------
+# Bad files
 @pytest.mark.parametrize("data,filename,code", [
     (b"MZ\x90\x00\x03" + b"\x00" * 64, "runbook.md", "FILE_TYPE"),          # an executable that claims to be text
     (b"%PDF-1.7\n", "runbook.pdf", "UNSUPPORTED_YET"),
@@ -162,7 +160,7 @@ def test_file02_xxe_docx_stays_quarantined_and_makes_no_version(org):
 
 
 def test_file02_parser_timeout_keeps_the_file_quarantined(org):
-    org.w.app.state.parse_timeout = 0.001  # no interpreter starts that fast
+    org.w.app.state.parse_timeout = 0.001  # no Python starts that fast
     r = upload(org.author, org.doc, GOOD_TEXT.encode())
     assert (r.status_code, r.json()["code"]) == (422, "PARSE_TIMEOUT")
     assert admin_rows("SELECT status FROM app.document_files WHERE id = %s", r.json()["file_id"]) == [("QUARANTINED",)]
@@ -176,7 +174,7 @@ def test_upload_fails_closed_without_an_upload_directory(org, monkeypatch):
     assert (r.status_code, r.json()) == (503, {"code": "UPLOAD_UNAVAILABLE"})
 
 
-# ---- oversize: refused before the body is read in full and before parsing ------------------------------------
+# Oversize: refused before the body is read in full and before parsing
 @pytest.fixture
 def no_parse(monkeypatch):
     calls = []
@@ -197,7 +195,7 @@ def test_oversize_upload_is_rejected_before_storing_or_parsing(org, no_parse):
 
 
 def test_oversize_streamed_body_is_cut_off_early(org, no_parse):
-    """No Content-Length (chunked): the route stops pulling body chunks once the limit is passed."""
+    """Without a Content-Length nobody knows the size in advance, so the route has to stop reading by itself."""
     org.w.app.state.max_upload_bytes = 1000
     pulled = []
 
@@ -239,7 +237,7 @@ def test_declared_oversize_is_rejected_before_any_body_byte_is_read(org, no_pars
     assert pulled == [] and no_parse == []
 
 
-# ---- isolation: other department, other tenant ---------------------------------------------------------------
+# Isolation: other department, other tenant
 def test_other_department_and_other_tenant_cannot_upload_approve_search_or_see(org, no_parse):
     version = upload(org.author, org.doc, GOOD_TEXT.encode()).json()["document_version_id"]
     no_parse.clear()
@@ -263,8 +261,7 @@ def test_other_department_and_other_tenant_cannot_upload_approve_search_or_see(o
 
 
 def test_upload_target_check_holds_without_row_security(org):
-    """The Python layer of writable_document alone: on a superuser connection (row security bypassed) another
-    department's or tenant's document is still NOT_FOUND."""
+    """A superuser connection ignores row security, so only the check in Python is left. It must be enough."""
     with connect_admin() as a:
         a.autocommit = True
         a.execute("SET search_path = app, public")
@@ -287,7 +284,7 @@ def test_removed_member_loses_search_on_the_next_request(org):
     assert not [h for h in search(org.reader) if h["document_id"] == org.doc]
 
 
-# ---- approval rules -----------------------------------------------------------------------------------------
+# Approval rules
 def test_author_cannot_approve_own_version(org):
     version = upload(org.author, org.doc, GOOD_TEXT.encode()).json()["document_version_id"]
     r = org.author.send("POST", f"/document-versions/{version}/approve")
@@ -308,7 +305,7 @@ def test_approval_needs_fresh_password_and_mfa(org):
     r = approver.send("POST", f"/document-versions/{version}/approve")
     assert (r.status_code, r.json()) == (403, {"code": "REAUTH_REQUIRED"})
     assert approver.send("POST", "/auth/reauth", {"password": PASSWORD}).status_code == 204
-    with connect_admin() as a:  # the factor is older still, so the session stays MFA-verified, just not recently
+    with connect_admin() as a:  # move the factor back further, or the old check would not count at all
         a.execute("UPDATE app.mfa_factors SET activated_at = activated_at - interval '1 hour' WHERE user_id = %s",
                   (org.approver_id,))
         a.execute("UPDATE app.sessions SET mfa_verified_at = mfa_verified_at - interval '6 minutes' "

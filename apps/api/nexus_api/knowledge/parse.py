@@ -1,13 +1,11 @@
-"""Quarantined parsing (FILE-02).
+"""Turn an uploaded file into plain text, in a separate process.
 
-parse_file() never parses in the API process. It starts a fresh interpreter (`sys.executable -I`, so no PYTHONPATH,
-no user site, no current directory on the path) that runs the worker half of this same file, with a wall-clock
-timeout. Where the OS allows (POSIX), the worker also sets memory, CPU, output-size and file-count limits on itself.
-Timeout, crash, a non-zero exit or too much output all end the same way: ok=False with a stable code, and the caller
-leaves the file QUARANTINED. The worker uses only the standard library.
+Parsers are where hostile files do their damage. So the web server never parses: parse_file() starts this same file as
+a second Python program, gives it a time limit and reads only its output. If that program hangs, crashes or prints too
+much, the upload simply failed and the file stays in quarantine.
 
-DOCX text comes from zipfile + xml.etree. Any DOCTYPE or ENTITY is refused before the XML parser sees the bytes, so
-there are no external entities and no entity expansion (billion laughs).
+This limits the damage, but it is not a real sandbox: the worker runs under the same user account as the server. Use
+only the standard library here. The worker cannot import our own modules, because `python -I` ignores PYTHONPATH.
 """
 import re
 import subprocess
@@ -15,10 +13,10 @@ import sys
 import tempfile
 from dataclasses import dataclass
 
-MAX_TEXT_BYTES = 5 * 1024 * 1024  # extracted text above this is refused
+MAX_TEXT_BYTES = 5 * 1024 * 1024  # limit for the text we get out of a file
 MAX_XML_BYTES = 16 * 1024 * 1024
 DEFAULT_TIMEOUT = 20.0
-WORKER_REJECTED = 3  # exit status meaning "the content is unacceptable"; stdout then holds a short code
+WORKER_REJECTED = 3  # exit status for "I refuse this file"; the reason is then on stdout as a short code
 CODE = re.compile(r"^[A-Z0-9_]{1,40}$")
 W_NS = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -27,14 +25,15 @@ DOCX_MEDIA = "application/vnd.openxmlformats-officedocument.wordprocessingml.doc
 @dataclass(frozen=True)
 class ParseResult:
     ok: bool
-    code: str  # "OK" or PARSE_TIMEOUT, PARSE_CRASH, OUTPUT_TOO_LARGE, or a content code from the worker
+    code: str  # OK, PARSE_TIMEOUT, PARSE_CRASH, OUTPUT_TOO_LARGE, or the reason the worker gave
     text: str = ""
 
 
 def parse_file(path, media_type: str, *, timeout: float = DEFAULT_TIMEOUT, command=None) -> ParseResult:
-    """Run the worker on one quarantined file. `command` replaces the interpreter prefix (tests inject a hanging or
-    crashing program); the media type and path are appended as arguments."""
+    """Read one quarantined file in a separate process. Tests pass `command` to start a program that hangs or crashes
+    instead of the real worker."""
     prefix = list(command) if command else [sys.executable, "-I", __file__]
+    # The output goes to a file, not a pipe: a full pipe would block the worker and look like a hang.
     with tempfile.TemporaryFile() as out:
         try:
             proc = subprocess.Popen(prefix + [media_type, str(path)], stdin=subprocess.DEVNULL, stdout=out,
@@ -63,7 +62,7 @@ def parse_file(path, media_type: str, *, timeout: float = DEFAULT_TIMEOUT, comma
         return ParseResult(False, "PARSE_CRASH")
 
 
-# ---------------------------------------------------------------- worker half (runs in the child interpreter)
+# From here on: the worker, which runs in the separate process.
 
 class _Reject(Exception):
     pass
@@ -72,7 +71,7 @@ class _Reject(Exception):
 def _limit_resources() -> None:
     try:
         import resource
-    except ImportError:  # Windows: no resource module; the wall-clock timeout is the only limit there
+    except ImportError:  # Windows has no such limits, so the timeout in parse_file() is all we have there
         return
     for name, value in (("RLIMIT_AS", 1024 * 1024 * 1024), ("RLIMIT_CPU", 30), ("RLIMIT_FSIZE", MAX_TEXT_BYTES * 2),
                         ("RLIMIT_NOFILE", 32), ("RLIMIT_CORE", 0)):
@@ -98,9 +97,9 @@ def _read_text(path: str) -> str:
 
 
 def _safe_xml_root(xml: bytes):
-    import xml.etree.ElementTree as ET  # noqa: PLC0415  (stdlib parser, only after the DOCTYPE/ENTITY refusal below)
+    import xml.etree.ElementTree as ET  # noqa: PLC0415  (only the worker needs it)
     if b"\x00" in xml or xml.startswith((b"\xff\xfe", b"\xfe\xff")):
-        raise _Reject("XML_ENCODING")  # UTF-16 and friends could hide a DOCTYPE from the byte check
+        raise _Reject("XML_ENCODING")  # in UTF-16 the search for DOCTYPE below would find nothing
     try:
         text = xml.decode("utf-8")
     except UnicodeDecodeError:
@@ -108,25 +107,27 @@ def _safe_xml_root(xml: bytes):
     declared = re.match(r"^﻿?\s*<\?xml[^>]*?encoding\s*=\s*[\"']([^\"']+)[\"']", text)
     if declared and declared.group(1).lower().replace("_", "-") not in ("utf-8", "utf8"):
         raise _Reject("XML_ENCODING")
+    # A DOCTYPE can define entities: one kind reads local files, another grows a few bytes into gigabytes. Word never
+    # writes one, so any file that has it is refused.
     lowered = text.lower()
     if "<!doctype" in lowered or "<!entity" in lowered:
         raise _Reject("XML_DOCTYPE")
     try:
-        # DOCTYPE and ENTITY were refused above, so there is nothing to expand.
+        # Safe here, because DOCTYPE and ENTITY were refused above.
         return ET.fromstring(text.encode("utf-8"))  # nosec B314
     except ET.ParseError:
         raise _Reject("XML_INVALID") from None
 
 
 def _docx_text(path: str) -> str:
-    import zipfile  # noqa: PLC0415
+    import zipfile  # noqa: PLC0415  (only the worker needs it)
     try:
         with zipfile.ZipFile(path) as archive:
             info = archive.getinfo("word/document.xml")
             if info.file_size > MAX_XML_BYTES:
                 raise _Reject("XML_TOO_LARGE")
             with archive.open(info) as entry:
-                xml = entry.read(MAX_XML_BYTES + 1)  # bounded read: the declared size is not trusted
+                xml = entry.read(MAX_XML_BYTES + 1)  # the size in the archive can be a lie
     except KeyError:
         raise _Reject("BAD_ARCHIVE") from None
     except (zipfile.BadZipFile, OSError, NotImplementedError, RuntimeError, EOFError):

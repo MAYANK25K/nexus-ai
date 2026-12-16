@@ -1,15 +1,10 @@
-"""Departments, versioned documents, approval and download (RAG-02, RAG-03; T12, T15).
+"""Departments, documents and their versions: create, approve, retire, search and download.
 
-All writes go through nexus_app under forced row security, with the tenant and user context from access.scope(), and
-each change commits together with its audit event (ids, codes and integers only). Permissions are re-read from
-memberships inside the same transaction on every call; MFA for document.manage and department.manage is enforced by
-SessionService.authorize() at the boundary, before these methods are called.
+A new version is a draft that nobody can find. A second person from the same department approves it, and only then it
+shows up in search and download. A document has at most one approved version.
 
-Rules:
-- A version starts as DRAFT. Only an APPROVED version is searchable or downloadable. Approving a version retires the
-  previous APPROVED one in the same transaction. The approver must differ from the author (also a database CHECK).
-- Authors and approvers must belong to the document's department: the department policy refuses the rows otherwise.
-- download() rechecks the role and the department on every request and audits both outcomes.
+Every method checks the role again inside its own transaction and writes its audit event in that same transaction.
+The sign-in code for managers is checked earlier, by the web routes, not here.
 """
 import hashlib
 import uuid
@@ -35,10 +30,10 @@ class Download:
     version: int
     sha256: str
     content: str
-    trust: str = "UNTRUSTED"  # shown as plain text, never rendered as markup (WEB-02)
+    trust: str = "UNTRUSTED"  # whoever shows this must show it as plain text, never as HTML
 
 
-# Row security already limits this to the user's departments; the query adds APPROVED only.
+# Row security already hides other departments. The query repeats the tenant and adds that only approved text counts.
 DOWNLOAD_SQL = ("SELECT d.id, d.title, d.department_id, v.id, v.version, v.sha256, v.content, v.status, d.tenant_id "
                 "FROM documents d JOIN document_versions v ON v.tenant_id = d.tenant_id AND v.document_id = d.id "
                 "AND v.department_id = d.department_id "
@@ -46,8 +41,7 @@ DOWNLOAD_SQL = ("SELECT d.id, d.title, d.department_id, v.id, v.version, v.sha25
 
 
 def check_download(row, tenant_id: uuid.UUID, departments: frozenset) -> "Download | None":
-    """Second check, independent of row security and of the query: tenant, the user's own departments (read
-    separately) and APPROVED. None means NOT_FOUND."""
+    """The same rules once more in Python, in case row security or the query is ever broken. None means not found."""
     if row is None or row[8] != tenant_id or row[2] not in departments or row[7] != "APPROVED":
         return None
     return Download(*row[:7])
@@ -55,7 +49,7 @@ def check_download(row, tenant_id: uuid.UUID, departments: frozenset) -> "Downlo
 
 class KnowledgeService:
     def __init__(self, conn, keys: chain.AuditKeys, embedder: Embedder | None = None):
-        """conn: a nexus_app connection with autocommit on."""
+        """conn must be a nexus_app connection with autocommit on, otherwise our transactions are not real ones."""
         self.conn, self.keys = conn, keys
         self.embedder = embedder or default_embedder()
 
@@ -63,7 +57,7 @@ class KnowledgeService:
         chain.append(self.conn, self.keys, tenant_id, action, actor_id=actor_id, target_type=target_type,
                      target_id=target_id, payload=payload)
 
-    # ---- departments ----------------------------------------------------------------------------------------
+    # Departments
     def create_department(self, tenant_id: uuid.UUID, actor_id: uuid.UUID, name: str) -> uuid.UUID:
         name = clean_text(name).strip()
         if not 1 <= len(name) <= 100:
@@ -107,7 +101,7 @@ class KnowledgeService:
         if not gone:
             raise KnowledgeError("NOT_FOUND")
 
-    # ---- documents and versions -----------------------------------------------------------------------------
+    # Documents and versions
     def create_document(self, tenant_id: uuid.UUID, actor_id: uuid.UUID, department_id: uuid.UUID,
                         title: str) -> uuid.UUID:
         title = clean_text(title).strip()
@@ -127,13 +121,13 @@ class KnowledgeService:
 
     def add_version(self, tenant_id: uuid.UUID, actor_id: uuid.UUID | None, document_id: uuid.UUID, text: str, *,
                     file_id: uuid.UUID | None = None, context_user: uuid.UUID | None = None) -> uuid.UUID:
-        """Store a new DRAFT version with its chunks and embeddings. actor_id None means a platform import
-        (tools/seed_runbook.py); then context_user names the department member whose context the rows are written in."""
+        """Store a new draft with its chunks and vectors. actor_id is None for an import by tools/seed_runbook.py, which
+        has no author. Then context_user names the department member in whose name the database accepts the rows."""
         content = clean_text(text)
         if not content.strip() or len(content) > MAX_CONTENT_CHARS:
             raise KnowledgeError("BAD_CONTENT")
         chunks = chunk_text(content)
-        vectors = self.embedder.embed(chunks)  # before the transaction: a slow embedder holds no locks
+        vectors = self.embedder.embed(chunks)  # before the transaction, so a slow model holds no locks
         if len(vectors) != len(chunks):
             raise KnowledgeError("BAD_EMBEDDING")
         literals = [vector_literal(v, EMBED_DIM) for v in vectors]
@@ -144,10 +138,11 @@ class KnowledgeService:
         with self.conn.transaction():
             scope(self.conn, tenant_id, user)
             require(self.conn, tenant_id, user, "document.manage")
+            # The lock makes two uploads to one document wait for each other, so they cannot take the same number.
             row = self.conn.execute("SELECT department_id FROM documents WHERE id = %s FOR UPDATE",
                                     (document_id,)).fetchone()
             if row is None or row[0] is None:
-                raise KnowledgeError("NOT_FOUND")  # another tenant's, another department's or a pre-Phase-3 document
+                raise KnowledgeError("NOT_FOUND")  # missing, not yours, or an old document without a department
             department = row[0]
             number = self.conn.execute("SELECT coalesce(max(version), 0) + 1 FROM document_versions "
                                        "WHERE document_id = %s", (document_id,)).fetchone()[0]
@@ -167,7 +162,7 @@ class KnowledgeService:
         return version_id
 
     def approve_version(self, tenant_id: uuid.UUID, approver_id: uuid.UUID, version_id: uuid.UUID) -> int:
-        """DRAFT -> APPROVED, retiring the current APPROVED version of the same document. Returns the version number."""
+        """Publish a draft and retire the version it replaces, in one transaction. Returns the version number."""
         try:
             with self.conn.transaction():
                 scope(self.conn, tenant_id, approver_id)
@@ -181,7 +176,7 @@ class KnowledgeService:
                 if status != "DRAFT":
                     raise KnowledgeError("NOT_DRAFT")
                 if author == approver_id:
-                    raise KnowledgeError("SELF_APPROVAL")  # T15: publication needs a second person
+                    raise KnowledgeError("SELF_APPROVAL")  # one person alone must not be able to plant a bad runbook
                 retired = self.conn.execute(
                     "UPDATE document_versions SET status = 'RETIRED' WHERE document_id = %s AND status = 'APPROVED'",
                     (document_id,)).rowcount
@@ -190,11 +185,11 @@ class KnowledgeService:
                 self._audit(tenant_id, "DOCUMENT_VERSION_APPROVED", approver_id, "document_version", version_id,
                             {"document_id": document_id, "version": number, "retired": retired})
         except psycopg.errors.UniqueViolation:
-            raise KnowledgeError("CONFLICT") from None  # a concurrent approval of the same document won
+            raise KnowledgeError("CONFLICT") from None  # someone else approved another draft at the same moment
         return number
 
     def retire_version(self, tenant_id: uuid.UUID, actor_id: uuid.UUID, version_id: uuid.UUID) -> None:
-        """Take an APPROVED version out of search and download (roll back a poisoned runbook, T15)."""
+        """Take a published version out of search and download, for example when a runbook turns out to be wrong."""
         with self.conn.transaction():
             scope(self.conn, tenant_id, actor_id)
             require(self.conn, tenant_id, actor_id, "document.manage")
@@ -207,9 +202,8 @@ class KnowledgeService:
             raise KnowledgeError("NOT_FOUND")
 
     def writable_document(self, tenant_id: uuid.UUID, actor_id: uuid.UUID, document_id: uuid.UUID) -> uuid.UUID:
-        """Check, before an upload reads its body, that the actor may add a version to this document now: document.manage
-        re-read from memberships, and the document visible under row security AND in one of the actor's departments
-        (read separately). Another tenant's or department's document answers NOT_FOUND. Returns the department."""
+        """May this person add a version to this document? Asked before an upload is read, so strangers cannot make us
+        swallow 20 MB first. Returns the department."""
         with self.conn.transaction():
             scope(self.conn, tenant_id, actor_id)
             require(self.conn, tenant_id, actor_id, "document.manage")
@@ -220,10 +214,10 @@ class KnowledgeService:
             raise KnowledgeError("NOT_FOUND")
         return row[0]
 
-    # ---- search (RAG-01, RAG-03) ----------------------------------------------------------------------------
+    # Search
     def search(self, tenant_id: uuid.UUID, user_id: uuid.UUID, query: str, k: int = 5) -> list[Hit]:
-        """Retriever.search for this user, then one audit event with the outcome code and counts only. The query text
-        is never stored: it may hold personal data or a secret typed by mistake."""
+        """Search and record that a search happened. The question itself is not recorded: people paste passwords and
+        names into search boxes."""
         try:
             hits = Retriever(self.conn, self.embedder).search(tenant_id, user_id, query, k)
         except KnowledgeError as denied:
@@ -238,10 +232,11 @@ class KnowledgeService:
                          "documents": len({h.citation.document_id for h in hits})})
         return hits
 
-    # ---- download (RAG-02) ----------------------------------------------------------------------------------
+    # Download
     def download(self, tenant_id: uuid.UUID, user_id: uuid.UUID, document_id: uuid.UUID) -> Download:
-        """The current APPROVED version, after rechecking role and department now. Another tenant's or department's
-        document, a draft-only document and a missing one all answer NOT_FOUND. Both outcomes are audited."""
+        """The approved text. A document that exists but is not yours looks exactly like one that does not exist.
+
+        The audit event for a refusal must survive, so the error is raised only after the transaction has committed."""
         result, code = None, "OK"
         with self.conn.transaction():
             scope(self.conn, tenant_id, user_id)

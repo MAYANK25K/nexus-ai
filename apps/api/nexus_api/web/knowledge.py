@@ -1,14 +1,9 @@
-"""Knowledge routes (Phase 3 MVP): departments, documents, upload -> parse -> DRAFT version, approval and search.
+"""The knowledge routes: departments, documents, upload, approval and search.
 
-Each route declares exactly one policy (tests/test_api_db.py, AUTHZ-01). Behind the policy the knowledge services
-re-read the role and the department under forced row security on every request (RAG-02), so a role or department
-change takes effect on the next request. Responses carry ids, codes and numbers; search adds short snippets of
-APPROVED text marked UNTRUSTED. Search requests and every upload outcome are audited with ids, codes and counts only.
+The policy on each route is only the first check. The service behind it looks up the role and the departments again on
+every request, so removing somebody works immediately.
 
-Upload: the body is the raw file (no multipart). Its size is checked against the declared Content-Length and then
-counted while it streams in, so an oversized body is refused before it is read in full and before anything is stored
-or parsed. Parsing runs in a separate interpreter (knowledge/parse.py) with a timeout; any failure leaves the file
-QUARANTINED and creates no version.
+An upload is the raw file as the request body. One request does all of it: store, read, cut into chunks, save a draft.
 """
 import os
 import uuid
@@ -54,7 +49,7 @@ class DocumentIn(Body):
 
 
 class SearchIn(Body):
-    query: str = Field(max_length=MAX_QUERY_CHARS)  # sent in the body, never in the URL (URLs end up in logs)
+    query: str = Field(max_length=MAX_QUERY_CHARS)  # in the body, because URLs end up in logs
     k: int = Field(default=5, ge=1, le=MAX_RESULTS)
 
 
@@ -64,10 +59,10 @@ def _fail(code: str, **extra) -> JSONResponse:
 
 
 def register(app, policy) -> None:
-    """Add the knowledge routes to `app`. `policy` is web.app.policy (passed in to avoid an import cycle)."""
+    """Add the knowledge routes to `app`. `policy` is handed in, because importing it from web.app would be a circle."""
     app.state.max_upload_bytes = MAX_UPLOAD_BYTES
-    app.state.upload_dir = None  # None: NEXUS_UPLOAD_DIR, read on each upload (fails closed when unset)
-    app.state.parse_timeout = None  # None: the parser's default
+    app.state.upload_dir = None  # None means NEXUS_UPLOAD_DIR
+    app.state.parse_timeout = None  # None means the parser's own limit
 
     @app.exception_handler(KnowledgeError)
     async def knowledge_error(request, exc):
@@ -86,7 +81,7 @@ def register(app, policy) -> None:
         conn.autocommit = True
         return conn
 
-    # ---- set-up (Org Admin) --------------------------------------------------------------------------------
+    # Set-up (Org Admin)
     @app.post("/departments", status_code=201)
     def create_department(body: NameIn, info=Depends(policy("department.manage"))):
         with app_conn() as c:
@@ -105,7 +100,7 @@ def register(app, policy) -> None:
             doc = service(c).create_document(info.tenant_id, info.user_id, body.department_id, body.title)
         return {"document_id": str(doc)}
 
-    # ---- upload -> parse -> DRAFT version ------------------------------------------------------------------
+    # Upload -> parse -> DRAFT version
     def check_target(info, doc_id: uuid.UUID) -> None:
         with app_conn() as c:
             service(c).writable_document(info.tenant_id, info.user_id, doc_id)
@@ -140,10 +135,10 @@ def register(app, policy) -> None:
     @app.post("/documents/{doc_id}/upload", status_code=201)
     async def upload_document_file(doc_id: uuid.UUID, request: Request, filename: str = Query("upload.txt", max_length=255),
                                    info=Depends(policy("document.manage"))):
-        # 1. May this user add a version to this document at all? Checked before a single body byte is read.
+        # First ask whether this person may add to this document at all, before reading what they send.
         await run_in_threadpool(check_target, info, doc_id)
         limit = app.state.max_upload_bytes
-        # 2. The declared size, then the real size while streaming: never more than limit + 1 bytes in memory.
+        # The declared size can be missing or wrong, so we also count while the data comes in and stop at the limit.
         declared = request.headers.get("content-length")
         if declared is not None:
             if not declared.isdigit():
@@ -157,20 +152,19 @@ def register(app, policy) -> None:
             if len(data) > limit:
                 await run_in_threadpool(audit_too_large, info, doc_id, len(data))
                 return _fail("FILE_TOO_LARGE")
-        # 3. Validate, quarantine, parse in a subprocess, then store the text as a DRAFT version.
         return await run_in_threadpool(store_parse_and_version, info, doc_id, sanitize_filename(filename), bytes(data))
 
-    # ---- approval ------------------------------------------------------------------------------------------
+    # Approval
     @app.post("/document-versions/{version_id}/approve")
     def approve_document_version(version_id: uuid.UUID, request: Request, info=Depends(policy("document.manage"))):
-        # Approval makes the text retrievable by every department member and by the agents (T15), so it needs a
-        # password AND an MFA check in the last 5 minutes, like other sensitive actions (AUTHZ-02).
+        # From now on the whole department and the agents rely on this text. A stolen session must not be enough, so
+        # this asks for a password and a sign-in code from the last 5 minutes.
         info = app.state.svc.authorize(request.cookies[SESSION_COOKIE], "document.manage", fresh=True)
         with app_conn() as c:
             number = service(c).approve_version(info.tenant_id, info.user_id, version_id)
         return {"document_version_id": str(version_id), "version": number, "status": "APPROVED"}
 
-    # ---- search --------------------------------------------------------------------------------------------
+    # Search
     @app.post("/knowledge/search")
     def search_knowledge(body: SearchIn, info=Depends(policy("knowledge.read"))):
         with app_conn() as c:

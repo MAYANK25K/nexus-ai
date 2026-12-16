@@ -1,17 +1,15 @@
-"""Record one retrieval baseline (Phase 3 MVP): recall@k and MRR of the hybrid search on a tiny fixed corpus.
+"""Measure how good the search is: 8 short documents, 18 questions with known answers.
 
     python tools/retrieval_baseline.py [--out docs/release] [--date YYYY-MM-DD]
 
-It creates a FRESH tenant (name "Retrieval baseline <time>"), three accounts with random throwaway passwords that are
-never printed (two Org Admins to author and approve, one Employee to search), one department and the fixed corpus
-below, every version approved by the second admin. Then it asks the fixed questions as the Employee through
-Retriever.search (the same path as POST /knowledge/search) and writes retrieval_baseline_<date>.json to --out.
+Writes retrieval_baseline_<date>.json with recall@1, @3, @5 (how often the right document is among the first 1, 3 or 5)
+and MRR (1 for first place, 1/2 for second, and so on, on average).
 
-The numbers describe the embedder that was used (recorded in the file): the default offline word-hash embedder is not
-semantic, so this is a reference point for later changes, not a quality claim and not a gate. The baseline tenant
-stays in the database; it holds only this public test corpus.
+It always measures the built-in stand-in embedder, also when Ollama is configured. Use the numbers to compare later
+changes with. They do not say how good the search is in real life.
 
-Connects as nexus_auth (accounts) and nexus_app (knowledge): NEXUS_AUTH_PASSWORD, NEXUS_APP_PASSWORD, NEXUS_AUDIT_KEY.
+Each run creates its own tenant "Retrieval baseline <time>" and leaves it in the database. The passwords of its three
+accounts are random and never shown.
 """
 import argparse
 import datetime
@@ -62,7 +60,7 @@ QUESTIONS = [
     ("q10", "certificate expiry on the load balancer", {"certificate-renewal"}),
     ("q11", "spooler service on the print server", {"printer-queue"}),
     ("q12", "who approves a production service restart", {"restart-payments"}),
-    # Paraphrases with few shared words: these measure meaning, which the offline word-hash embedder cannot see.
+    # The same problems in other words. Only a model that knows meaning can do well here.
     ("p01", "working from home I cannot reach the office network", {"vpn-access"}),
     ("p02", "storage exhausted on the db machine", {"disk-full"}),
     ("p03", "browser warns the site's security cert is out of date", {"certificate-renewal"}),
@@ -73,7 +71,7 @@ QUESTIONS = [
 
 
 def first_relevant_rank(hits, relevant_docs: set) -> int | None:
-    """Rank (1-based) of the first relevant DOCUMENT, counting each document once in hit order."""
+    """The place of the first right document, starting at 1. Several chunks of one document count once."""
     seen = []
     for hit in hits:
         doc = hit.citation.document_id
@@ -85,7 +83,7 @@ def first_relevant_rank(hits, relevant_docs: set) -> int | None:
 
 
 def group_of(qid: str) -> str:
-    """q.. questions share words with their answer; p.. questions are paraphrases."""
+    """Ids with q share words with the answer, ids with p ask in other words."""
     return "paraphrase" if qid.startswith("p") else "keyword"
 
 
@@ -106,7 +104,7 @@ def _accounts(identity: IdentityService, tenant: uuid.UUID) -> tuple:
 
 
 def run_baseline(conn, keys: AuditKeys, identity: IdentityService, embedder: Embedder | None = None) -> dict:
-    """Seed a fresh tenant, ask the questions, return the result (also the JSON written by main)."""
+    """Make a tenant with the documents, ask all questions and return what main() writes to the file."""
     embedder = embedder or HashEmbedder()
     stamp = datetime.datetime.now(datetime.timezone.utc)
     tenant = identity.create_tenant(f"Retrieval baseline {stamp:%Y%m%d%H%M%S}")
@@ -142,7 +140,7 @@ def main(argv=None) -> int:
     parser.add_argument("--date", help="date in the file name (default: today, UTC)")
     args = parser.parse_args(argv)
     if args.date is not None:
-        datetime.date.fromisoformat(args.date)  # refuses anything that is not a date (it becomes part of a path)
+        datetime.date.fromisoformat(args.date)  # it becomes part of a file name, so let nothing else through
     load_env()
     with connect_app() as conn:
         conn.autocommit = True

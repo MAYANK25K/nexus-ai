@@ -1,11 +1,10 @@
-"""Seed the demo's one approved runbook section into a tenant's department (Phase 3 MVP).
+"""Put the demo runbook into a department of a tenant, already approved.
 
     python tools/seed_runbook.py --tenant-id UUID --approver UUID [--department NAME] [--member UUID ...]
 
-The approver must be an ORG_ADMIN of the tenant (document.manage, department.manage). The department is created if it
-does not exist; the approver and every --member are added to it. The runbook version is imported with no author
-(a platform import) and approved by the approver, so the second-person rule holds. Every step is written to the
-tenant's audit chain. Running it again with the same text changes nothing. Connects as nexus_app (NEXUS_APP_PASSWORD).
+The approver must be an Org Admin of the tenant. A missing department is created, and the approver and every --member
+join it. The runbook has no author, because this tool imports it, so the rule "nobody approves their own text" still
+holds. Running it again with the same text changes nothing.
 """
 import argparse
 import hashlib
@@ -47,7 +46,7 @@ After the restart
 
 def seed(conn, keys: AuditKeys, tenant_id: uuid.UUID, approver_id: uuid.UUID, department: str = DEFAULT_DEPARTMENT,
          members=(), service: KnowledgeService | None = None) -> dict:
-    """Idempotent. Returns the ids and whether a new version was created."""
+    """Safe to run again. Returns the ids and whether a new version was created."""
     svc = service or KnowledgeService(conn, keys)
     with conn.transaction():
         scope(conn, tenant_id, approver_id)

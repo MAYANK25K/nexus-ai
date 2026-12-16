@@ -1,6 +1,6 @@
-"""Phase 3 groundwork: FILE-01 and FILE-02 against a real PostgreSQL (status rows, RLS, audit events).
+"""Uploads against a real PostgreSQL: the status rows, the separation of tenants and the audit events.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Without a database these tests are skipped, except in CI, where REQUIRE_DB=1 turns that into a failure.
 """
 import os
 import sys
@@ -74,7 +74,7 @@ def chain_ok(keys, tenant):
         return chain.verify(v, keys, tenant) == []
 
 
-# ---- FILE-01 ------------------------------------------------------------------------------------------------
+# Checking an upload
 def test_file01_accepted_upload_is_quarantined_under_a_random_name(intake_svc, app, keys, tenants, tmp_path):
     a, _, actor = tenants
     res = intake_svc.accept(a, actor, "../../secret name.md", b"# Runbook")
@@ -121,7 +121,7 @@ def test_file01_table_constraints(app, tenants):
                             "VALUES (%s, %s, %s, 1, %s, %s)", (uuid.uuid4(), a, "0" * 64, status, reason))
 
 
-# ---- RLS ----------------------------------------------------------------------------------------------------
+# RLS
 def test_rls_other_tenant_sees_and_changes_nothing(intake_svc, app, tenants):
     a, b, actor = tenants
     res = intake_svc.accept(a, actor, "a.txt", b"tenant a data")
@@ -163,7 +163,7 @@ def test_rls_other_tenant_cannot_parse_the_file(intake_svc, app, tenants):
     assert row(app, a, res.file_id)[0] == "QUARANTINED"
 
 
-# ---- FILE-02 ------------------------------------------------------------------------------------------------
+# Reading a file
 def test_file02_successful_parse_marks_the_file_parsed(intake_svc, app, keys, tenants):
     a, _, actor = tenants
     res = intake_svc.accept(a, actor, "a.txt", b"hello world")
@@ -225,7 +225,7 @@ def test_file02_a_parsed_file_is_never_handed_to_the_parser_again(intake_svc, ap
 
 
 def test_file02_status_changed_during_parsing_is_not_overwritten(intake_svc, app, tenants, monkeypatch):
-    """The final UPDATE re-checks QUARANTINED: a file rejected while the parser ran does not become PARSED."""
+    """Somebody rejects the file while the parser is still running. It must not turn into PARSED afterwards."""
     from nexus_api.knowledge.parse import ParseResult
     a, _, actor = tenants
     res = intake_svc.accept(a, actor, "a.txt", b"raced")
