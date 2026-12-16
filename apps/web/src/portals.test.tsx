@@ -1,8 +1,9 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { call, explain, whenSignedOut } from './api'
 import { App } from './App'
+import { useLoad } from './hooks'
 import Help, { split } from './portals/Help'
 import Approvals from './portals/Approvals'
 import Audit from './portals/Audit'
@@ -124,6 +125,20 @@ test('a request that ran out of time while the page was open never says "Expired
   const line = screen.getByRole('list', { name: 'Where it is now' })
   expect(line.textContent).toContain('Time to answer ran out')
   expect(document.body.textContent).not.toMatch(/Expired (left|to answer)/)
+})
+
+test('a slow old answer never replaces a newer one', async () => {
+  const later: ((r: Response) => void)[] = []
+  vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => { later.push(resolve) }))
+  const answer = (value: string) => new Response(JSON.stringify({ value }), { headers: { 'content-type': 'application/json' } })
+  const { result } = renderHook(() => useLoad<{ value: string }>('/news'))
+  await waitFor(() => expect(later).toHaveLength(1))
+  void act(() => { void result.current.reload() })
+  await waitFor(() => expect(later).toHaveLength(2))
+  await act(async () => { later[1]!(answer('new')) })
+  await waitFor(() => expect(result.current.data?.value).toBe('new'))
+  await act(async () => { later[0]!(answer('old')) })
+  expect(result.current.data?.value).toBe('new')
 })
 
 test('an unknown result offers no way to run it again', async () => {

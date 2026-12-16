@@ -16,15 +16,20 @@ export function useLoad<T>(path: string | null, seconds = 0) {
   const [error, setError] = useState('')
   const current = useRef(path)
   current.current = path
+  const latest = useRef(0)
   const load = useCallback(async () => {
     if (!path) return
+    // Two loads can be on their way at once, for example a timer and a reload after a click. Only the newest one
+    // may write, otherwise a slow old answer would put old data back on the screen.
+    const mine = ++latest.current
+    const wanted = () => current.current === path && latest.current === mine
     try {
       const fresh = await call<T>('GET', path)
-      if (current.current !== path) return // the page moved on to another path while we waited
+      if (!wanted()) return
       setData(fresh)
       setError('')
     } catch (e) {
-      if (current.current === path) setError(explain(e))
+      if (wanted()) setError(explain(e))
     }
   }, [path])
   useEffect(() => {
