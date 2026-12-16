@@ -145,6 +145,39 @@ def test_run_forever_sleeps_until_the_next_job_and_stops_on_signal():
     assert ft.slept == [30, 30, 30] and len(log) == 3  # stop is seen right after the third sleep
 
 
+def test_ctrl_c_is_noticed_within_half_a_second(monkeypatch):
+    """On Windows a signal only arrives between two waits, so no single wait may be long."""
+    s, ft = make([])
+    waits = []
+
+    class Stopped:
+        def wait(self, seconds):
+            waits.append(seconds)
+            ft.t += seconds
+            return len(waits) == 3  # Ctrl+C during the third wait
+
+    monkeypatch.setattr(sch.time, "monotonic", ft.now)
+    sch.wait_or_stop(Stopped(), 3600)
+    assert waits == [0.5, 0.5, 0.5]
+    waits.clear()
+    waits.extend([0] * 3)  # nobody stops it this time
+    sch.wait_or_stop(Stopped(), 1.25)
+    assert waits[3:] == [0.5, 0.5, 0.25]
+
+
+def test_main_uses_the_wait_that_notices_ctrl_c(monkeypatch):
+    waited = []
+    monkeypatch.setattr(sch, "build_jobs", lambda **kw: ([Job("a", lambda: None, 10)], lambda: None))
+    monkeypatch.setattr(sch.signal, "signal", lambda *a: None)
+
+    def wait(stopped, seconds):
+        waited.append(seconds)
+        stopped.set()
+
+    monkeypatch.setattr(sch, "wait_or_stop", wait)
+    assert sch.main([]) == 0 and len(waited) == 1
+
+
 def test_stop_during_a_job_finishes_that_job_and_ends_the_loop():
     log = []
     s, ft = make([])

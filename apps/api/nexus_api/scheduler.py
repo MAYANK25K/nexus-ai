@@ -21,6 +21,7 @@ from typing import Callable, Optional
 log = logging.getLogger("nexus.scheduler")
 
 JITTER = 0.1  # each wait is up to 10 percent shorter or longer, so that two copies drift apart
+STOP_CHECK_SECONDS = 0.5
 MAX_EXECUTIONS_PER_TICK = 100  # then the other jobs get their turn
 
 
@@ -46,6 +47,14 @@ class Outcome:
     name: str
     ok: bool
     code: Optional[str]
+
+
+def wait_or_stop(stopped: threading.Event, seconds: float) -> None:
+    """Sleep, but notice Ctrl+C. Windows delivers it only when a wait ends, so one long wait would keep the window frozen
+    for seconds. Many short waits do not."""
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0 and not stopped.wait(min(left, STOP_CHECK_SECONDS)):
+        pass
 
 
 def failure_code(exc: BaseException) -> str:
@@ -183,7 +192,7 @@ def main(argv=None) -> int:
     channel = AlertChannel.from_env()
     jobs, close = build_jobs(channel=channel)
     sched = Scheduler(jobs, on_failure=alert_on_failure(channel))
-    sched.sleep = sched.stopped.wait  # stops sleeping when a signal sets `stopped`
+    sched.sleep = lambda seconds: wait_or_stop(sched.stopped, seconds)
     try:
         if args.once:
             return 0 if all(o.ok for o in sched.run_once()) else 1
