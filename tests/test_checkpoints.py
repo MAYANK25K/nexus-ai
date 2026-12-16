@@ -63,6 +63,13 @@ def test_ckpt_00_gateway_round_trip_works(gateway):
     assert gateway.load(tenant, conv) == STATE
 
 
+def test_ckpt_00_a_second_save_replaces_lists_and_dicts_too(gateway):
+    tenant, conv = new_thread(gateway, {"step": "TRIAGE", "plan": {"STEP": "TRIAGE"}, "done": ["A"]})
+    latest = {"step": "FIX", "plan": {"STEP": "FIX"}, "done": ["A", "B"]}
+    gateway.save(tenant, conv, latest)
+    assert gateway.load(tenant, conv) == latest
+
+
 def test_ckpt_01_other_tenant_cannot_load_or_touch_a_thread(gateway):
     a, conv = new_thread(gateway)
     b = uuid.uuid4()

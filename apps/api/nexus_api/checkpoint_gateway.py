@@ -66,7 +66,9 @@ class CheckpointGateway:
         validate_state(values)
         checkpoint = empty_checkpoint()
         checkpoint["channel_values"] = dict(values)
-        checkpoint["channel_versions"] = {k: "1" for k in values}
+        # The saver stores a list or dict once per version and ignores a second one with the same version. So every save
+        # needs a version of its own, or loading would return the old lists next to the new simple values.
+        checkpoint["channel_versions"] = {k: checkpoint["id"] for k in values}
         with self._session(tenant_id, conversation_id) as (saver, config):
             return saver.put(config, checkpoint, {}, dict(checkpoint["channel_versions"]))
 
