@@ -260,6 +260,39 @@ def test_apr10_dispatch_error_is_unknown_and_reconciles_to_failed(apr, exs, org,
     assert execution(e.id)[:3] == ("FAILED", 1, "RECONCILED_NOT_DONE")
 
 
+def test_reading_an_incident_while_its_approval_is_queued_does_not_deadlock(env, queue):  # noqa: F811
+    from test_slice_db import Slice, to_approval  # imported here because that file imports this one
+    s = Slice()
+    iid, run = to_approval(s)
+    flow, incident, aid = s.app.state.workflow, uuid.UUID(iid), uuid.UUID(run["approval"]["id"])
+    approval = s.app.state.workflow._approvals.decide(s.mgr.session, aid, True, run["approval"]["action_hash"])
+    approval_locked, read_done, errors, move = threading.Event(), threading.Event(), [], flow._move
+
+    def slow_move(*args, **kw):
+        if args[5] == "EXECUTING":  # the approval is locked, the run is next
+            approval_locked.set()
+            read_done.wait(timeout=2)
+        return move(*args, **kw)
+
+    def queue_it():
+        try:
+            flow._start_execution(s.tenant, uuid.UUID(run["run_id"]), incident, approval)
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+
+    flow._move = slow_move
+    t = threading.Thread(target=queue_it)
+    t.start()
+    assert approval_locked.wait(timeout=10)
+    try:
+        assert flow.sync(s.tenant, incident) == "AWAITING_APPROVAL"
+    finally:
+        read_done.set()
+        t.join()
+    assert errors == []
+    assert flow.sync(s.tenant, incident) == "EXECUTING"
+
+
 # The worker dies after the call
 def crash_after_dispatch(apr, exs, org, tenant, queue, srv, expire=True):  # noqa: F811
     a = approved(apr, org, restart())

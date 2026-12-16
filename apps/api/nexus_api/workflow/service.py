@@ -127,7 +127,7 @@ ATTACH_EXECUTION = ("UPDATE workflow_runs SET state = 'EXECUTING', execution_id 
                     "WHERE id = %s AND state = 'AWAITING_APPROVAL' AND approval_id = %s RETURNING id")
 CLOSE_INCIDENT = "UPDATE incidents SET status = 'CLOSED' WHERE id = %s AND status = 'OPEN'"
 APPROVAL_STATE = ("SELECT status, consumed_at IS NOT NULL, expires_at <= now() FROM approval_requests "
-                  "WHERE id = %s FOR UPDATE")
+                  "WHERE id = %s FOR UPDATE SKIP LOCKED")
 EXECUTION_STATE = "SELECT status FROM executions WHERE id = %s"
 
 
@@ -425,7 +425,12 @@ class WorkflowService:
             run_id, state, approval_id, execution_id = row[0], row[1], row[2], row[3]
             new = None
             if state == "AWAITING_APPROVAL":
-                status, consumed, expired = c.execute(APPROVAL_STATE, (approval_id,)).fetchone()
+                approval_row = c.execute(APPROVAL_STATE, (approval_id,)).fetchone()
+                if approval_row is None:
+                    # Somebody is deciding or queueing this approval right now, and that transaction needs the run we
+                    # have locked. If we waited for it, both would wait forever. The next read sees the result.
+                    return state
+                status, consumed, expired = approval_row
                 if status == "REJECTED":
                     new = "REJECTED"
                 elif status == "EXPIRED" or (status in ("PENDING", "APPROVED") and expired and not consumed):
