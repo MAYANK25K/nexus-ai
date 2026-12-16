@@ -1,19 +1,16 @@
-"""Seed the demo tenant for the benchmark workflow (Phase 2b slice). Safe to run again: nothing is duplicated.
+"""Create the demo company, its five accounts and the one approved runbook. Safe to run again: nothing is duplicated.
 
-    python tools/seed_demo.py [--tenant-name NAME] [--email-domain DOMAIN]
-                              [--admin-password P] [--employee-password P] [--operator-password P] [--manager-password P]
-                              [--auditor-password P]
+    python tools/seed_demo.py [--tenant-name NAME] [--email-domain DOMAIN] [--admin-password P] [--employee-password P]
+                              [--operator-password P] [--manager-password P] [--auditor-password P]
 
-It creates (or finds) the demo tenant, five accounts (Org Admin, Employee, IT Operator, Manager, Auditor), the department and
-the approved payments-api runbook (tools/seed_runbook.py), with everyone except the Auditor in the department so retrieval finds it.
+The accounts are Org Admin, Employee, IT Operator, Manager and Auditor. Everyone except the Auditor joins the
+department that owns the runbook, so the search finds it for them.
 
-Passwords: the ones given on the command line, or a new random one per NEW account, printed once here. They belong to
-the demo accounts only. This tool never reads or prints anything from .env except the database and audit settings it
-needs to connect. An account that already exists keeps its password and its role (printed as "unchanged").
-Every account must enrol TOTP at its first sign-in: on the sign-in page /ui/login (the screens), or through the API
-(POST /auth/mfa/enroll/begin, then /confirm).
+A new account gets the password you give, or a random one that is printed once. An account that exists already keeps
+its password and role (shown as "unchanged"). Nothing from .env is printed. Every account sets up its authenticator
+at the first sign-in.
 
-Connects as nexus_auth (accounts) and nexus_app (department and runbook): NEXUS_AUTH_PASSWORD, NEXUS_APP_PASSWORD.
+It connects as nexus_auth (accounts) and nexus_app (department and runbook).
 """
 import argparse
 import os
@@ -46,8 +43,8 @@ def _auth_conn():
 
 def seed(tenant_name: str = DEFAULT_TENANT, domain: str = DEFAULT_DOMAIN, passwords: dict | None = None,
          keys: AuditKeys | None = None) -> dict:
-    """Returns {"tenant_id", "accounts": {local: {"email", "role", "user_id", "password" or None}}, "runbook": {...}}.
-    "password" is set only for an account created in this run."""
+    """Returns {"tenant_id", "accounts": {name: {"email", "role", "user_id", "password"}}, "runbook": {...}}.
+    "password" is filled only for an account created in this run, else None."""
     keys = keys or AuditKeys.from_env()
     passwords = passwords or {}
     identity = IdentityService(audit_keys=keys)
@@ -75,7 +72,7 @@ def seed(tenant_name: str = DEFAULT_TENANT, domain: str = DEFAULT_DOMAIN, passwo
                            "password": password}
     admin = accounts["admin"]
     if admin["role"] != "ORG_ADMIN":
-        raise IdentityError("ADMIN_ROLE_CHANGED")  # the runbook needs an Org Admin approver; nothing else changed
+        raise IdentityError("ADMIN_ROLE_CHANGED")  # the runbook has to be approved by an Org Admin
     members = [accounts[local]["user_id"] for local in ("employee", "operator", "manager")]
     with connect_app() as conn:
         conn.autocommit = True

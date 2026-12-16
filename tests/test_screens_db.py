@@ -1,12 +1,11 @@
-"""Phase 6 MVP: the plain HTML screens over HTTP (decision D-34). WEB-01 on forms, WEB-02, WEB-03 on pages, AUTHZ-01.
+"""The plain HTML pages over HTTP (WEB-01, WEB-02, WEB-03, AUTHZ-01).
 
-Each role's journey runs end to end through the pages (sign in, MFA, report, investigate, request, decide, follow);
-the execution worker step is called directly, as in tests/test_slice_db.py. Every HTML answer is checked by
-`Pages._keep`: the page security headers, nothing that could run (no script, style or frame element, no on*
-attribute, no javascript: or data: URL) and the accessibility basics (lang, one h1, headings in order, a label for
-every input, every aria-describedby pointing at an element).
+Each role walks its whole journey through the pages: sign in, authenticator, report, investigate, request, decide,
+follow. The execution worker is called directly, as in tests/test_slice_db.py. Pages._keep checks every HTML answer:
+the security headers, nothing that could run (no script, style or frame element, no on* attribute, no javascript: or
+data: URL) and the basics for screen readers (lang, one h1, headings in order, a label for every input).
 
-Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Needs a real PostgreSQL. Skipped on a laptop without one, and must run in CI (REQUIRE_DB=1).
 """
 import base64
 import re
@@ -48,13 +47,13 @@ PAYLOADS = [
     "<style>body{display:none}</style>",
 ]
 PAYLOAD = " ".join(PAYLOADS)[:115]  # one line that fits the 120-character title
-# The reviewed page policy (D-34), written out here so a change to the constant fails this test.
+# The page policy written out in full, so that changing the constant in the code fails a test.
 EXPECTED_PAGE_CSP = ("default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; "
                      "base-uri 'none'")
 FORM_POSTS = sorted(path for (method, path) in GOLDEN_ROUTES if method == "POST" and path.startswith("/ui/"))
 
 
-# ---- what every page must satisfy ---------------------------------------------------------------------------
+# What every page must satisfy
 class PageAudit(HTMLParser):
     FORBIDDEN_TAGS = {"script", "style", "iframe", "frame", "object", "embed", "img", "svg", "math", "base", "applet"}
 
@@ -218,7 +217,7 @@ def report(p, title="Checkout fails", description="HTTP 503 since 10:00."):
     return incident_id(r), r
 
 
-# ---- the three journeys, end to end ----------------------------------------------------------------------------
+# The three journeys, end to end
 def test_screens_employee_operator_manager_journey_to_a_verified_restart(w):
     emp = sign_in(w, "EMPLOYEE", mfa=False)
     op = sign_in(w, "IT_OPERATOR")
@@ -329,7 +328,7 @@ def test_screens_mfa_codes_are_rate_limited_on_the_page(w):
     assert (r.status_code, code_of(r)) == (429, "RATE_LIMITED") and int(r.headers["Retry-After"]) > 0
 
 
-# ---- WEB-02: payloads render inert -------------------------------------------------------------------------
+# WEB-02: payloads render inert
 def test_web02_incident_text_is_escaped_on_every_page_that_shows_it(w):
     emp = sign_in(w, "EMPLOYEE", mfa=False)
     op = sign_in(w, "IT_OPERATOR")
@@ -391,7 +390,7 @@ def test_web02_runbook_text_in_citations_and_tool_errors_render_inert(w, monkeyp
     assert reads >= 2 and chain_ok(w.tenant)
 
 
-# ---- WEB-01: CSRF token and Origin on every form POST --------------------------------------------------------
+# WEB-01: CSRF token and Origin on every form POST
 def concrete(path, iid):
     return path.replace("{incident_id}", iid)
 
@@ -439,7 +438,7 @@ def test_web01_page_forms_must_declare_a_small_size(w):
     assert admin_sql("SELECT count(*) FROM app.incidents WHERE tenant_id = %s", w.tenant).fetchone()[0] == 0
 
 
-# ---- access: pages follow the same policies as the API ----------------------------------------------------------
+# Access: pages follow the same policies as the API
 def test_screens_pages_are_not_reachable_without_the_right_role(w):
     emp = sign_in(w, "EMPLOYEE", mfa=False)
     colleague = sign_in(w, "EMPLOYEE", mfa=False)
@@ -480,7 +479,7 @@ def test_screens_another_tenant_sees_nothing(w):
     assert iid not in p.get("/ui/incidents").text
 
 
-# ---- WEB-03 on pages -----------------------------------------------------------------------------------------
+# WEB-03 on pages
 def test_web03_pages_have_the_page_csp_and_headers_and_the_api_keeps_its_own(w):
     assert PAGE_CSP == EXPECTED_PAGE_CSP
     assert "unsafe-inline" not in PAGE_CSP and "unsafe-eval" not in PAGE_CSP and "script-src" not in PAGE_CSP

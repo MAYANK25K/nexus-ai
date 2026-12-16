@@ -1,4 +1,4 @@
-"""tools/demo.py: preparing .env must never change a value the owner set, and must never leak one."""
+"""tools/demo.py: setting up .env must never change a value the owner set and never show a secret."""
 import os
 import sys
 from pathlib import Path

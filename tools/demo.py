@@ -1,17 +1,16 @@
-"""Run the demo on your own computer. Needs Docker Desktop running.
+"""Run the demo on your own computer. Docker Desktop must be running.
 
-    python tools/demo.py setup     prepare .env, start the database, create the tables and the demo accounts
-    python tools/demo.py start     run the website at http://127.0.0.1:8000/  (Ctrl+C stops it)
-    python tools/demo.py verify    check the audit chain and compare it with a signed copy kept outside the database
-    python tools/demo.py passwords give the five demo accounts new passwords and print them
-    python tools/demo.py stop      stop the demo database (its data is kept)
+    python tools/demo.py setup       first time: settings, database, tables, demo accounts, website
+    python tools/demo.py start       run the website at http://127.0.0.1:8000/  (Ctrl+C stops it)
+    python tools/demo.py verify      check the audit record from outside the website
+    python tools/demo.py passwords   give the five demo accounts new passwords and print them
+    python tools/demo.py stop        stop the demo database (its data stays)
 
-`setup` is safe to run again. In .env it only fills settings that are missing or empty; it never changes a value you
-set and never prints a secret. The demo accounts' passwords are printed once. Everything runs on this computer only:
-no cloud service, no payment.
+setup is safe to run again. It only fills settings that are missing or empty in .env, never changes one you set and
+never prints a secret. The demo account passwords are printed once. Everything stays on this computer.
 
-The demo has its OWN database (Docker project "nexus-demo", port 5434) and anchor folder, so it never mixes with a
-development or test database. Set NEXUS_DEMO_PORT to use another port.
+The demo has its own database (Docker project "nexus-demo", port 5434) and its own anchor folder, so it never mixes
+with a development or test database. To use another port, set NEXUS_DEMO_PORT before every command.
 """
 import os
 import secrets
@@ -44,7 +43,8 @@ def defaults() -> dict:
 
 
 def fill_env(path: Path = ENV_FILE, template: Path = ROOT / ".env.example", values: dict | None = None) -> list[str]:
-    """Add the missing or empty settings to `path` (created from `template`). Returns the NAMES it filled."""
+    """Fill the missing or empty settings in `path`, starting from `template` if it does not exist yet. Returns the
+    names of what it filled, never the values."""
     values = values or defaults()
     source = path if path.exists() else template
     lines = source.read_text(encoding="utf-8").splitlines()
@@ -66,7 +66,7 @@ def fill_env(path: Path = ENV_FILE, template: Path = ROOT / ".env.example", valu
 
 
 def isolate() -> None:
-    """Point every command at the demo's own database and anchor folder, whatever .env says for development."""
+    """Send every command to the demo's own database and anchor folder, whatever .env says for development."""
     os.environ["COMPOSE_PROJECT_NAME"] = "nexus-demo"
     os.environ["POSTGRES_PORT"] = os.environ.get("NEXUS_DEMO_PORT") or "5434"
     os.environ["NEXUS_AUDIT_ANCHOR_DIR"] = (ROOT / "anchors" / "demo").as_posix()
@@ -74,7 +74,7 @@ def isolate() -> None:
 
 def load() -> None:
     from db.conn import load_env
-    isolate()  # before reading .env: values already in the environment win over the file
+    isolate()  # first, because load_env() never overrides a value that is already set
     load_env(ENV_FILE)
 
 
@@ -83,7 +83,7 @@ def trust_list() -> Path:
 
 
 def build_portals() -> bool:
-    """Install the locked packages and build apps/web. False when Node.js is missing: the plain pages still work."""
+    """Install the locked packages and build apps/web. False if Node.js is missing; the plain pages still work."""
     npm = shutil.which("npm")
     if npm is None:
         return False
@@ -109,7 +109,7 @@ def run(*argv: str) -> None:
 
 
 def setup() -> None:
-    sys.stdout.reconfigure(line_buffering=True)  # keep our step lines in order with the tools' output
+    sys.stdout.reconfigure(line_buffering=True)  # so our step lines do not jump behind the output of docker and npm
     if shutil.which("docker") is None:
         raise SystemExit("Docker is not installed or not on PATH. Install and start Docker Desktop first.")
     filled = fill_env()
@@ -142,8 +142,8 @@ def make_signing_key() -> None:
 
 def start() -> None:
     load()
-    os.environ["NEXUS_WEB_ORIGIN"] = WEB_ORIGIN  # the browser must use exactly this address
-    os.environ["NEXUS_AUDIT_TRUST_LIST"] = str(trust_list())  # the key made by setup
+    os.environ["NEXUS_WEB_ORIGIN"] = WEB_ORIGIN  # the server accepts form posts only from exactly this address
+    os.environ["NEXUS_AUDIT_TRUST_LIST"] = str(trust_list())  # the public key that setup made
     from nexus_api.web.__main__ import main as web_main
     print(f"Open {WEB_ORIGIN}/   (Ctrl+C to stop)")
     web_main([])
@@ -158,8 +158,8 @@ def verify() -> None:
 
 
 def passwords() -> None:
-    """For the demo accounts only (the .test addresses that seed_demo makes). Uses the normal password reset, so it is
-    audited and signs the account out everywhere."""
+    """New passwords for the demo accounts only (the .test addresses). It uses the normal password reset, so the change
+    is audited and the account is signed out everywhere."""
     load()
     from nexus_api.identity.sessions import SessionService
     from seed_demo import ACCOUNTS, DEFAULT_DOMAIN
