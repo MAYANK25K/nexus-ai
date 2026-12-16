@@ -1,11 +1,9 @@
--- Run budgets (TOOL-04; decision D-32). Runs as nexus_owner.
--- A run that passes its iteration, tool-call or token budget ends as STOPPED with a stable stop_code
--- (BUDGET_ITERATIONS, BUDGET_TOOL_CALLS or BUDGET_TOKENS). Only a run that has not asked for an approval can be
--- stopped (REPORTED, ROUTED or INVESTIGATED), so a stopped run never has an approval or an execution, and STOPPED is
--- final. Every other move stays as in 016_workflow_runs.sql.
+-- A run that has used up its budget ends as STOPPED, and stop_code says which budget it was. That is only possible
+-- before an approval was asked for: once a manager is involved, a budget must not end the run behind their back.
 
 ALTER TABLE app.workflow_runs ADD COLUMN IF NOT EXISTS stop_code text;
 
+-- This also has to work on a database where the checks exist with other names, so it looks at what each check says.
 DO $$
 DECLARE c record;
 BEGIN
@@ -28,6 +26,7 @@ ALTER TABLE app.workflow_runs ADD CONSTRAINT workflow_runs_stop_code_check
     CHECK ((state = 'STOPPED') = (stop_code IS NOT NULL)
            AND (stop_code IS NULL OR stop_code IN ('BUDGET_ITERATIONS', 'BUDGET_TOOL_CALLS', 'BUDGET_TOKENS')));
 
+-- The same guard as in 016, with the way to STOPPED added.
 CREATE OR REPLACE FUNCTION app.workflow_runs_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -42,7 +41,7 @@ BEGIN
        OR (OLD.execution_id IS NOT NULL AND NEW.execution_id IS DISTINCT FROM OLD.execution_id) THEN
         RAISE EXCEPTION 'workflow run identity is immutable' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- The findings are written once, on the move to INVESTIGATED, and never rewritten afterwards.
+    -- The manager decides on these findings, so nobody may change them afterwards.
     IF OLD.state NOT IN ('REPORTED', 'ROUTED')
        AND (NEW.route IS DISTINCT FROM OLD.route OR NEW.service IS DISTINCT FROM OLD.service
             OR NEW.environment IS DISTINCT FROM OLD.environment OR NEW.observed_state IS DISTINCT FROM OLD.observed_state

@@ -1,23 +1,8 @@
-"""The language-model boundary of the supervisor (Phase 4 MVP, decision D-33).
+"""How the supervisor talks to a language model, and the models it can talk to.
 
-An LLM gets an LLMRequest and returns an LLMReply (raw text plus a token count). Nothing else crosses this boundary:
-no session, tenant, permission, gateway or database handle is ever given to a model.
-
-An LLMRequest has three parts, kept apart on purpose:
-- `instructions`: fixed text written in this repository for the node (never built from data);
-- `facts`: short values the CODE produced and checked (the service and environment the IT Operator chose, the state
-  the status tool returned through the gateway's strict output model);
-- `blocks`: UNTRUSTED data (incident text, retrieved runbook chunks, earlier model output). Each block is wrapped in
-  markers that carry a random nonce made for this request, so text inside a block cannot close its block or open a
-  new one, and the instructions say that nothing inside a block is an instruction (T13, T14, T19).
-
-Implementations:
-- RuleBasedFakeLLM: the default. DETERMINISTIC AND FAKE (not AI): it applies the fixed rules of fake_model.py to the
-  facts and to the retrieved chunks, and never reads the incident text. CI and the slice use it.
-- ScriptedLLM: tests only. Replies with given strings, to play a model that obeys an injection or answers garbage.
-- OllamaChat: a local Ollama server (POST /api/chat), standard library only. Used only when NEXUS_LLM=ollama and both
-  NEXUS_OLLAMA_URL and NEXUS_CHAT_MODEL are set.
-Every reply is parsed by the caller into a strict pydantic model; a reply is never executed or trusted as such.
+A model gets three separate things: our fixed instructions, a few facts the code has checked, and text from other people
+wrapped in markers ("this is data, not an order"). It returns text. It never gets a session, a database connection or a
+function it could call, so the worst a tricked model can do is give a wrong answer.
 """
 import json
 import os
@@ -51,27 +36,27 @@ DATA_RULES = (
 
 
 class LLMUnavailable(Exception):
-    """The model could not be reached or answered with something that is not a reply. No detail is kept."""
+    """No usable answer came back. Says nothing about why, because the reason could quote the prompt."""
 
 
 @dataclass(frozen=True)
 class DataBlock:
-    kind: str                # incident, runbook_chunk, model_output
+    kind: str                # one of BLOCK_KINDS
     text: str
-    ref: str | None = None   # a chunk id for runbook_chunk; never anything a model wrote
+    ref: str | None = None   # the chunk id of a runbook text
 
     def __post_init__(self):
         if self.kind not in BLOCK_KINDS or not isinstance(self.text, str):
             raise ValueError("data block invalid")
         if self.ref is not None:
-            uuid.UUID(self.ref)  # refs are ids only
+            uuid.UUID(self.ref)  # raises when it is not an id, so no text gets in here
 
 
 @dataclass(frozen=True)
 class LLMRequest:
     node: str
     instructions: str
-    schema: Mapping              # JSON schema of the expected reply (passed to Ollama as `format`)
+    schema: Mapping              # JSON schema of the reply we expect
     facts: Mapping[str, str] = field(default_factory=dict)
     blocks: Sequence[DataBlock] = ()
     attempt: int = 1
@@ -103,10 +88,10 @@ class LLMRequest:
 
 
 def neutralise(text: str, nonce: str) -> str:
-    """Untrusted text as it goes into a block: bounded, no control characters, and unable to fake a marker.
+    """Make text safe to put between the markers: shorter, no control characters, no marker look-alikes.
 
-    The nonce is random per request, so a document cannot know it; removing it and the marker prefixes anyway means a
-    leaked nonce still cannot close a block."""
+    A document cannot know the random nonce of this request. We take out the nonce and the arrows anyway, so even a
+    leaked one could not end a block early and continue as if it were our own instructions."""
     text = CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))[:MAX_BLOCK_CHARS]
     return text.replace(nonce, "").replace("<<<", "< < <").replace(">>>", "> > >")
 
@@ -123,10 +108,9 @@ class LLM(Protocol):
     def complete(self, request: LLMRequest) -> LLMReply: ...
 
 
-# ---- the deterministic fake (default) -----------------------------------------------------------------------
 class RuleBasedFakeLLM:
-    """FAKE, DETERMINISTIC (not AI). The fixed rules of fake_model.py behind the LLM protocol. It reads only the facts
-    and the runbook_chunk blocks: the incident text and earlier model output are never read, so no text can steer it."""
+    """The default, and not an AI: the fixed rules of fake_model.py behind the same interface. It never looks at the
+    incident text, so it always gives the same answer for the same service and runbook."""
     audit_code = "FAKE"
     model_id = fake_model.MODEL_ID
 
@@ -143,7 +127,7 @@ class RuleBasedFakeLLM:
             if request.node == "investigation":
                 go = not healthy and bool(support)
                 out = {"next": "remediation" if go else "end", "evidence": support if go else []}
-            else:  # remediation
+            else:
                 go = not healthy and bool(support)
                 out = {"action": "service.restart" if go else "none", "citations": support if go else []}
         text = json.dumps(out)
@@ -151,8 +135,8 @@ class RuleBasedFakeLLM:
 
 
 class ScriptedLLM:
-    """Tests only: answers from a script per node (a list of raw reply strings, used in order; the last one repeats).
-    A node with no script gets the rule-based fake's answer. Records every request it saw."""
+    """For tests: gives prepared replies per step, in order, and repeats the last one. Steps without a script get the
+    rule-based answer. Lets a test play a model that was tricked or talks nonsense."""
     audit_code = "SCRIPTED"
     model_id = "scripted-test"
 
@@ -172,10 +156,9 @@ class ScriptedLLM:
         return LLMReply(text, estimate_tokens(text))
 
 
-# ---- Ollama ------------------------------------------------------------------------------------------------
 class OllamaChat:
-    """A local Ollama chat model (POST /api/chat, stream off, temperature 0, `format` = the reply's JSON schema).
-    Any network, status, size or format problem raises LLMUnavailable with no detail."""
+    """A real model on an Ollama server. Temperature 0 keeps the answers as steady as possible, and `format` makes
+    Ollama stick to our JSON schema. Whatever goes wrong on the way becomes LLMUnavailable."""
     audit_code = "OLLAMA"
 
     def __init__(self, url: str, model: str, timeout: float = 60.0):
@@ -197,7 +180,7 @@ class OllamaChat:
         req = urllib.request.Request(self.endpoint, data=body, method="POST",
                                      headers={"Content-Type": "application/json"})
         try:
-            # The scheme is checked to be http(s) in __init__, so no file: or custom scheme can reach urlopen.
+            # __init__ accepts only http and https, so urlopen can never be pointed at a local file.
             with urllib.request.urlopen(req, timeout=self.timeout) as response:  # nosec B310
                 data = json.loads(response.read(1024 * 1024))
             text = data["message"]["content"]
@@ -212,7 +195,8 @@ class OllamaChat:
 
 
 def llm_from_env() -> LLM:
-    """NEXUS_LLM chooses: `fake` (default) or `ollama` (needs NEXUS_OLLAMA_URL and NEXUS_CHAT_MODEL)."""
+    """The model that NEXUS_LLM names: `fake` (default) or `ollama`. A wrong setting stops the program at the start,
+    which is easier to notice than a check that fails later."""
     choice = os.environ.get("NEXUS_LLM", "fake").strip().lower() or "fake"
     if choice == "fake":
         return RuleBasedFakeLLM()

@@ -1,22 +1,22 @@
-"""Settings for LangSmith tracing. Tracing is OFF unless every condition below says yes."""
+"""Settings for LangSmith tracing, all from the environment. Nothing is sent unless gate.py finds a yes everywhere."""
 import os
 from dataclasses import dataclass, field
 from enum import Enum
 
 
 class TenantPolicy(str, Enum):
-    OFF = "off"                        # nothing leaves (the default)
-    METADATA_ONLY = "metadata_only"    # timings, status, versions, token counts
-    REDACTED_CONTENT = "redacted_content"  # projected content after redaction
+    OFF = "off"  # nothing is sent, the default
+    METADATA_ONLY = "metadata_only"  # names and times, no inputs or outputs
+    REDACTED_CONTENT = "redacted_content"  # also inputs and outputs, with every text replaced by its length and a hash
 
 
 @dataclass(frozen=True)
 class LangSmithSettings:
-    environment: str = "local"         # local | ci | staging | production
+    environment: str = "local"  # local, ci, staging or production
     api_url: str = "https://api.smith.langchain.com"
     api_key: str = field(default="", repr=False)
     sampling_rate: float = 0.0
-    pseudonym_key: bytes = field(default=b"", repr=False)         # secret used to turn a tenant ID into a pseudonym
+    pseudonym_key: bytes = field(default=b"", repr=False)  # see tenant_pseudonym()
 
     @classmethod
     def from_env(cls) -> "LangSmithSettings":

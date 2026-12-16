@@ -1,13 +1,8 @@
-"""Run budgets (TOOL-04, threat T19): a hard cap on how much one run may do, whatever a model or injected text asks.
+"""How much one run may do: assistant steps, tool calls and tokens.
 
-A RunBudget is model-agnostic: it counts iterations (agent steps), tool calls and tokens, and raises BudgetExceeded with
-a stable code the moment a cap would be passed. The caller (the workflow, later the real supervisor) charges it:
-- charge_iteration() before every agent step,
-- charge_tool_call() on every gateway call (the gateway does this itself when it is given the budget),
-- charge_tokens(n) with the tokens a model call used or is about to use (real count, or an estimate such as
-  estimate_tokens for the fake model).
-Once exceeded the budget stays stopped: every later charge raises the same code, so a run cannot carry on after a stop.
-Nothing here holds text: only integers and codes.
+Without this, a confused model or a retry button could keep asking a model forever, and somebody pays for that. Charge
+before the work, not after it. Once a limit is hit the budget stays stopped, so a caller that forgets to check cannot
+carry on with another counter.
 """
 import threading
 from dataclasses import dataclass, field
@@ -17,7 +12,7 @@ BUDGET_CODES = frozenset({BUDGET_ITERATIONS, BUDGET_TOOL_CALLS, BUDGET_TOKENS})
 
 
 class BudgetExceeded(Exception):
-    """Carries a stable code only."""
+    """Carries only the code of the budget that ran out."""
 
     @property
     def code(self) -> str:
@@ -25,7 +20,7 @@ class BudgetExceeded(Exception):
 
 
 def estimate_tokens(text: str) -> int:
-    """A deterministic stand-in for a tokenizer: about one token per four characters, at least one."""
+    """A rough guess: one token for every four characters. Fine for English, too low for many other languages."""
     return max(1, (len(text) + 3) // 4)
 
 
@@ -67,8 +62,7 @@ class RunBudget:
         self._charge("tokens", amount, self.max_tokens, BUDGET_TOKENS)
 
     def restore(self, iterations: int, tool_calls: int, tokens: int) -> "RunBudget":
-        """Carry on a run's budget across requests: start from what the run has already spent (stored with the run).
-        Only a fresh budget may be restored; a run that already spent more than a cap stops at its next charge."""
+        """Start from what this run spent in earlier requests. Only for a fresh budget."""
         for value in (iterations, tool_calls, tokens):
             if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= 10_000_000:
                 raise ValueError("budget restore invalid")
@@ -79,5 +73,4 @@ class RunBudget:
         return self
 
     def snapshot(self) -> dict:
-        """Integers only (safe for an audit payload)."""
         return {"iterations": self.iterations, "tool_calls": self.tool_calls, "tokens": self.tokens}

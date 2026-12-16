@@ -1,11 +1,8 @@
--- Phase 2b vertical slice: incidents and their workflow runs (SLICE-01 to 03; decision D-29). Runs as nexus_owner.
--- An incident's title and description are what a person typed: stored as data, never read as instructions.
--- A workflow run moves only along:
+-- Incidents, and the one run that belongs to each. A run can only move like this:
 --   REPORTED -> ROUTED -> INVESTIGATED -> AWAITING_APPROVAL -> EXECUTING -> VERIFIED | FAILED | UNKNOWN
---   AWAITING_APPROVAL -> REJECTED | EXPIRED          UNKNOWN -> VERIFIED | FAILED (reconciled, never re-run)
--- The trigger below refuses every other move, even for the owner. EXECUTING needs an execution row that belongs to the
--- run's own approval (composite foreign key), and an execution row exists only for a consumed, APPROVED approval
--- (014_executions.sql, 011_approvals.sql): a run cannot reach EXECUTING without a person's approval.
+--   AWAITING_APPROVAL -> REJECTED | EXPIRED          UNKNOWN -> VERIFIED | FAILED
+-- The trigger refuses every other move, also for the owner of the table. Together with the foreign keys this means that
+-- a bug in the Python code cannot bring a run to EXECUTING without a person's approval.
 
 CREATE TABLE IF NOT EXISTS app.incidents (
     id          uuid PRIMARY KEY,
@@ -20,7 +17,7 @@ CREATE TABLE IF NOT EXISTS app.incidents (
 );
 CREATE INDEX IF NOT EXISTS incidents_tenant_reporter ON app.incidents (tenant_id, reporter_id);
 
--- The run's execution must be the execution of the run's approval: a composite key on executions makes that a foreign key.
+-- Needed for the foreign key below: the execution of a run has to belong to the approval of that same run.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'executions_id_approval_tenant_key') THEN
@@ -31,12 +28,12 @@ END $$;
 CREATE TABLE IF NOT EXISTS app.workflow_runs (
     id             uuid PRIMARY KEY,
     tenant_id      uuid NOT NULL,
-    incident_id    uuid NOT NULL UNIQUE,                                   -- one run per incident
+    incident_id    uuid NOT NULL UNIQUE,
     state          text NOT NULL DEFAULT 'REPORTED'
                    CHECK (state IN ('REPORTED', 'ROUTED', 'INVESTIGATED', 'AWAITING_APPROVAL', 'EXECUTING',
                                     'VERIFIED', 'FAILED', 'UNKNOWN', 'REJECTED', 'EXPIRED')),
-    route          text CHECK (route ~ '^[A-Z][A-Z0-9_]{0,38}$'),          -- the router's decision, an agent code
-    service        text CHECK (service ~ '^[a-z][a-z0-9-]{1,39}$'),        -- chosen by the IT Operator, not the text
+    route          text CHECK (route ~ '^[A-Z][A-Z0-9_]{0,38}$'),          -- where the router sent it
+    service        text CHECK (service ~ '^[a-z][a-z0-9-]{1,39}$'),        -- chosen by the IT operator
     environment    text CHECK (environment IN ('NONPROD', 'PRODUCTION')),
     observed_state text CHECK (observed_state IN ('RUNNING', 'DEGRADED', 'STOPPED', 'UNKNOWN')),
     recommendation text CHECK (recommendation IN ('RESTART', 'NO_ACTION', 'NO_EVIDENCE')),
@@ -52,7 +49,7 @@ CREATE TABLE IF NOT EXISTS app.workflow_runs (
            = (approval_id IS NOT NULL)),
     CHECK ((state IN ('EXECUTING', 'VERIFIED', 'FAILED', 'UNKNOWN')) = (execution_id IS NOT NULL)),
     CHECK (state IN ('REPORTED', 'ROUTED') OR recommendation IS NOT NULL),
-    CHECK (approval_id IS NULL OR (recommendation = 'RESTART' AND cardinality(citations) >= 1))  -- cited evidence
+    CHECK (approval_id IS NULL OR (recommendation = 'RESTART' AND cardinality(citations) >= 1))  -- needs a source
 );
 
 CREATE OR REPLACE FUNCTION app.workflow_runs_guard() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -69,7 +66,7 @@ BEGIN
        OR (OLD.execution_id IS NOT NULL AND NEW.execution_id IS DISTINCT FROM OLD.execution_id) THEN
         RAISE EXCEPTION 'workflow run identity is immutable' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- The findings are written once, on the move to INVESTIGATED, and never rewritten afterwards.
+    -- The manager decides on these findings, so nobody may change them afterwards.
     IF OLD.state NOT IN ('REPORTED', 'ROUTED')
        AND (NEW.route IS DISTINCT FROM OLD.route OR NEW.service IS DISTINCT FROM OLD.service
             OR NEW.environment IS DISTINCT FROM OLD.environment OR NEW.observed_state IS DISTINCT FROM OLD.observed_state
@@ -91,7 +88,7 @@ DROP TRIGGER IF EXISTS workflow_runs_guard ON app.workflow_runs;
 CREATE TRIGGER workflow_runs_guard BEFORE INSERT OR UPDATE ON app.workflow_runs
     FOR EACH ROW EXECUTE FUNCTION app.workflow_runs_guard();
 
--- An incident is closed once, never reopened, and its text never changes.
+-- A closed incident stays closed, and nobody can change what was reported.
 CREATE OR REPLACE FUNCTION app.incidents_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.reporter_id <> OLD.reporter_id
@@ -109,7 +106,7 @@ ALTER TABLE app.incidents FORCE ROW LEVEL SECURITY;
 ALTER TABLE app.workflow_runs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.workflow_runs FORCE ROW LEVEL SECURITY;
 
--- Runtime role: its own tenant only. No DELETE; UPDATE only on the columns the workflow moves.
+-- The application sees only the rows of its tenant. It cannot delete, and can update only the columns listed here.
 DROP POLICY IF EXISTS tenant_isolation ON app.incidents;
 CREATE POLICY tenant_isolation ON app.incidents TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)

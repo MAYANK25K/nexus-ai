@@ -1,6 +1,5 @@
-"""A fake LangSmith server for tests. It records every byte the SDK sends, so tests can search for canaries.
-
-This is layer 7 of docs/LANGSMITH_INTEGRATION.md: we do not trust settings, we inspect the bytes.
+"""A fake LangSmith server for tests. It keeps every byte it gets, so a test can look at what was sent and does not have
+to trust a setting.
 """
 import threading
 import time
@@ -55,12 +54,12 @@ class FakeLangSmith:
         end = time.time() + timeout
         while time.time() < end:
             if self.run_requests():
-                time.sleep(0.4)  # let any second batch arrive
+                time.sleep(0.4)  # there may be a second batch on the way
                 return
             time.sleep(0.1)
 
     def all_bytes(self) -> bytes:
-        """Everything that left the application: URL, headers and body, raw and decompressed."""
+        """All that was sent: address, headers and body, as it came and unpacked."""
         chunks = []
         for method, path, headers, body in self.requests:
             chunks += [path.encode(), repr(headers).encode(), body]

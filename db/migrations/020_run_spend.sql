@@ -1,9 +1,5 @@
--- One run budget for the whole run (TOOL-04; decision D-33). Runs as nexus_owner.
--- The supervisor's RunBudget spans the whole run, also across requests (investigate, then request-action), so what a
--- run has spent is stored with it. The counters only grow: a separate trigger refuses any decrease, even for the
--- owner, so a run cannot get its budget back by rewriting its row. The run guard of 019 is redefined here with one
--- addition: an update that changes nothing but the spent counters is allowed while the run has no approval yet
--- (REPORTED, ROUTED, INVESTIGATED). Every other rule stays as in 016 and 019.
+-- What a run has spent so far. It is stored here because one run takes several requests, and without it every new
+-- request would start with a full budget. The counters can only grow, a trigger refuses to make them smaller.
 
 ALTER TABLE app.workflow_runs ADD COLUMN IF NOT EXISTS spent_iterations integer NOT NULL DEFAULT 0
     CHECK (spent_iterations BETWEEN 0 AND 10000000);
@@ -12,6 +8,7 @@ ALTER TABLE app.workflow_runs ADD COLUMN IF NOT EXISTS spent_tool_calls integer 
 ALTER TABLE app.workflow_runs ADD COLUMN IF NOT EXISTS spent_tokens integer NOT NULL DEFAULT 0
     CHECK (spent_tokens BETWEEN 0 AND 10000000);
 
+-- The same guard as in 019. New is the part that allows an update of only the counters.
 CREATE OR REPLACE FUNCTION app.workflow_runs_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
@@ -26,14 +23,14 @@ BEGIN
        OR (OLD.execution_id IS NOT NULL AND NEW.execution_id IS DISTINCT FROM OLD.execution_id) THEN
         RAISE EXCEPTION 'workflow run identity is immutable' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- The findings are written once, on the move to INVESTIGATED, and never rewritten afterwards.
+    -- The manager decides on these findings, so nobody may change them afterwards.
     IF OLD.state NOT IN ('REPORTED', 'ROUTED')
        AND (NEW.route IS DISTINCT FROM OLD.route OR NEW.service IS DISTINCT FROM OLD.service
             OR NEW.environment IS DISTINCT FROM OLD.environment OR NEW.observed_state IS DISTINCT FROM OLD.observed_state
             OR NEW.recommendation IS DISTINCT FROM OLD.recommendation OR NEW.citations IS DISTINCT FROM OLD.citations) THEN
         RAISE EXCEPTION 'workflow findings are immutable' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    -- Recording what the run spent (020) is the one change allowed without a move, and only before an approval.
+    -- Saving the counters is the one change that is allowed without a move, and only before an approval.
     IF NEW.state = OLD.state AND OLD.state IN ('REPORTED', 'ROUTED', 'INVESTIGATED')
        AND (NEW.route, NEW.service, NEW.environment, NEW.observed_state, NEW.recommendation, NEW.citations,
             NEW.approval_id, NEW.execution_id, NEW.stop_code)

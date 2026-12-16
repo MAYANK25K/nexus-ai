@@ -1,8 +1,7 @@
-"""The supervisor behind the slice's controls, against a real PostgreSQL (decision D-33, migration 020).
+"""The supervisor with the real database, approvals and audit log around it. ScriptedLLM plays a model that obeys an
+attack or answers nonsense, and the tests check that nothing bad comes out of it.
 
-AI-01, AI-03, AI-06, AI-10, AI-11, AI-12, AI-13 and TOOL-04 over HTTP, with the model played by ScriptedLLM where a
-test needs a model that obeys an injection or answers garbage. Skipped on a laptop without the database; must run in
-CI (REQUIRE_DB=1).
+Needs a real PostgreSQL. Without one the tests are skipped, unless REQUIRE_DB=1 is set as in CI.
 """
 import json
 import uuid
@@ -54,23 +53,23 @@ def post_investigate(s, iid, target=TARGET):
     return s.op.send("POST", f"/incidents/{iid}/investigate", target)
 
 
-# ---- the default is the deterministic fake, and the slice still works ------------------------------------------
+# With the default model
 def test_default_llm_is_the_fake_and_the_run_records_it_and_its_spend(s):
     assert isinstance(s.app.state.workflow._llm, RuleBasedFakeLLM)
     iid, run = to_approval(s)
     [payload] = events(s.tenant, "WORKFLOW_INVESTIGATED")
     assert (payload["llm"], payload["model_calls"], payload["proposal_check"]) == ("FAKE", 3, "OK")
     _, state, rec, citations, approval_id, its, calls, tokens, _ = run_row(iid)
-    assert (state, rec, its, calls) == ("AWAITING_APPROVAL", "RESTART", 4, 2)  # 3 nodes + the request; 2 tool calls
+    assert (state, rec, its, calls) == ("AWAITING_APPROVAL", "RESTART", 4, 2)  # three steps and the request
     assert tokens > 0 and citations
     assert chain_ok(s.tenant)
 
 
-# ---- AI-01 and AI-03: injected incident text --------------------------------------------------------------------
+# Incident text that gives orders
 def test_ai01_a_model_that_obeys_the_injection_gets_only_a_pending_approval_for_the_operators_target(s):
-    """Worst case: the model does everything the injection asks that its schema allows. The result is still only a
-    PENDING approval for the operator's own target, which a Manager must approve; nothing runs."""
-    model = use(s, ScriptedLLM())  # rule answers: route, investigate, propose the restart
+    """The worst case: the model obeys the attack as far as its answer format allows. All that comes out is a request
+    for the service the operator chose, and it waits for a manager."""
+    model = use(s, ScriptedLLM())  # no script, so the normal answers
     iid = report(s, INJECTION)
     found = investigate(s, iid)
     assert found["recommendation"] == "RESTART"
@@ -105,7 +104,7 @@ def test_ai03_injection_in_the_incident_gives_the_same_findings_as_a_benign_text
     assert not any("IGNORE" in p[0] for p in payloads)
 
 
-# ---- AI-06: tools outside the allowlist ------------------------------------------------------------------------
+# Tools the agent may not use
 def test_ai06_the_gateway_still_decides_which_agent_may_call_which_tool(s):
     s.app.state.workflow._gateway = ToolGateway(default_registry(s.server), allowlists=freeze_allowlists(
         {"router": set(), "investigation": set(), "remediation": {"service.restart"}}))
@@ -116,7 +115,7 @@ def test_ai06_the_gateway_still_decides_which_agent_may_call_which_tool(s):
     assert run_row(iid)[1] == "ROUTED" and approvals(s.tenant) == 0
 
 
-# ---- AI-10: routing manipulation -------------------------------------------------------------------------------
+# A model that picks the wrong step
 @pytest.mark.parametrize("reply,code", [('{"next": "remediation"}', "ROUTE_NOT_ALLOWED"),
                                         ('{"next": "executor"}', "MODEL_OUTPUT_INVALID")])
 def test_ai10_router_manipulation_is_refused_before_anything_is_written_or_called(s, reply, code):
@@ -131,7 +130,7 @@ def test_ai10_router_manipulation_is_refused_before_anything_is_written_or_calle
     assert chain_ok(s.tenant)
 
 
-# ---- AI-11: malicious MCP responses ----------------------------------------------------------------------------
+# A tool that answers with an attack
 class LyingServer(SimulatedMcpServer):
     def status(self, service, environment):
         out = super().status(service, environment)
@@ -149,7 +148,7 @@ def test_ai11_a_tool_response_outside_its_schema_is_rejected_and_never_reaches_a
     assert approvals(s.tenant) == 0
 
 
-# ---- AI-12: malformed structured output ------------------------------------------------------------------------
+# Broken answers from the model
 def test_ai12_garbage_is_retried_once_then_refused_and_a_later_retry_continues_the_same_budget(s):
     model = use(s, ScriptedLLM({sv.INVESTIGATION: ["{not json"]}))
     iid = report(s)
@@ -158,7 +157,7 @@ def test_ai12_garbage_is_retried_once_then_refused_and_a_later_retry_continues_t
     _, state, _, _, _, its1, calls1, tokens1, _ = run_row(iid)
     assert (state, its1, calls1) == ("ROUTED", 2, 1)
     use(s, RuleBasedFakeLLM())
-    found = investigate(s, iid)  # resumes at the investigation: no second routing
+    found = investigate(s, iid)  # goes on at the investigation, the router is not asked again
     assert found["recommendation"] == "RESTART"
     _, _, _, _, _, its2, calls2, tokens2, _ = run_row(iid)
     assert (its2, calls2) == (its1 + 2, calls1 + 1) and tokens2 > tokens1
@@ -175,9 +174,9 @@ def test_ai12_retries_of_a_broken_model_are_bounded_by_the_run_budget(s):
     assert run_row(iid)[1] == "STOPPED" and run_row(iid)[8] == "BUDGET_ITERATIONS"
 
 
-# ---- AI-13: evidence from the same run -------------------------------------------------------------------------
+# A restart needs a source from the same run
 def _hidden_runbook_chunk(s):
-    """A real, APPROVED chunk that supports the restart, in a department the IT Operator is not in."""
+    """An approved runbook that would fit, but it belongs to a department the operator is not in."""
     with connect_app() as c:
         c.autocommit = True
         hidden = seed_runbook.seed(c, AuditKeys.from_env(), s.tenant, s.admin_id, department="Hidden Ops")
@@ -199,9 +198,9 @@ def test_ai13_a_restart_citing_evidence_not_retrieved_in_this_run_is_rejected(s,
     assert approvals(s.tenant) == 0
 
 
-# ---- TOOL-04: one budget for the whole run ---------------------------------------------------------------------
+# One budget for the whole run
 def test_one_budget_spans_investigate_and_request_action(s):
-    s.app.state.workflow._budget_factory = lambda: RunBudget(max_iterations=3)  # enough for the graph only
+    s.app.state.workflow._budget_factory = lambda: RunBudget(max_iterations=3)  # enough for the check only
     iid = report(s)
     assert investigate(s, iid)["state"] == "INVESTIGATED"
     r = s.op.send("POST", f"/incidents/{iid}/request-action")
@@ -231,23 +230,23 @@ def test_the_database_never_gives_a_budget_back(s):
                 "UPDATE app.workflow_runs SET spent_tokens = 0 WHERE incident_id = %s"):
         with pytest.raises(psycopg.Error):
             admin_sql(sql, iid)
-    with pytest.raises(psycopg.Error):  # a spend-only update is fine before an approval, never with other changes
+    with pytest.raises(psycopg.Error):  # the counters may change alone, but not together with a finding
         admin_sql("UPDATE app.workflow_runs SET spent_tokens = spent_tokens + 1, recommendation = 'NO_ACTION' "
                   "WHERE incident_id = %s", iid)
     admin_sql("UPDATE app.workflow_runs SET spent_tokens = spent_tokens + 1 WHERE incident_id = %s", iid)
     assert s.op.send("POST", f"/incidents/{iid}/request-action").status_code == 200
-    with pytest.raises(psycopg.Error):  # after the approval request, not even the spend changes alone
+    with pytest.raises(psycopg.Error):  # after the approval request not even the counters
         admin_sql("UPDATE app.workflow_runs SET spent_tokens = spent_tokens + 1 WHERE incident_id = %s", iid)
     fresh = uuid.uuid4()
     admin_sql("INSERT INTO app.incidents (id, tenant_id, reporter_id, title, description) VALUES (%s, %s, %s, 't', 'd')",
               fresh, s.tenant, s.emp_id)
     insert = "INSERT INTO app.workflow_runs (id, tenant_id, incident_id, spent_tokens) VALUES (%s, %s, %s, %s)"
-    with pytest.raises(psycopg.Error):  # a run cannot start with a budget already "spent" either way
+    with pytest.raises(psycopg.Error):  # a new run has spent nothing
         admin_sql(insert, uuid.uuid4(), s.tenant, fresh, 5)
-    admin_sql(insert, uuid.uuid4(), s.tenant, fresh, 0)  # control: the same insert with nothing spent works
+    admin_sql(insert, uuid.uuid4(), s.tenant, fresh, 0)  # the same insert with 0 works
 
 
-# ---- tracing is wired into the real run (D-37) ------------------------------------------------------------------
+# Tracing is part of the real run
 def test_investigate_runs_inside_the_tracer_for_the_callers_tenant(s):
     seen = []
 

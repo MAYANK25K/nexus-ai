@@ -1,7 +1,5 @@
-"""Phase 4 MVP: TOOL-02 (timeout, rate limit, circuit breaker) and TOOL-04 (run budgets) at the unit level.
-
-No database and no sleeping: an in-memory recorder and a fake clock. The only real waiting is a 50 ms handler deadline.
-The database tests (tests/test_tool_limits_db.py) prove the audit rows and the workflow state.
+"""Time limit, calls per minute, circuit breaker and budgets, without a database. The clock is a fake one, so nothing
+sleeps; only the time limit really waits 50 ms.
 """
 import threading
 import uuid
@@ -34,7 +32,7 @@ class Clock:
 
 
 class Probe:
-    """A handler we control: counts calls, then returns, raises or blocks."""
+    """A tool that does what the test needs: answer, fail or hang. Counts its calls."""
 
     def __init__(self):
         self.calls, self.mode, self.release = 0, "ok", threading.Event()
@@ -69,7 +67,7 @@ def refused(gw, info, code, budget=None):
     assert err.value.code == code
 
 
-# ---- TOOL-02 timeout -------------------------------------------------------------------------------------------
+# Time limit
 def test_slow_handler_gives_tool_timeout_and_is_recorded():
     gw, probe, _, rec = make(timeout_seconds=0.05)
     probe.mode = "block"
@@ -96,7 +94,7 @@ def test_handler_error_and_bad_output_are_codes_only():
     assert "CANARY" not in repr(rec.records)
 
 
-# ---- TOOL-02 rate limit ----------------------------------------------------------------------------------------
+# Calls per minute
 def test_rate_limit_per_tenant_and_tool_then_window_resets():
     gw, probe, clock, rec = make(rate_limit=3, rate_window_seconds=60)
     a, b = session(), session()
@@ -138,7 +136,7 @@ def test_default_limits_apply_to_the_registered_tools():
     assert err.value.code == "TOOL_RATE_LIMITED"
 
 
-# ---- TOOL-02 circuit breaker -----------------------------------------------------------------------------------
+# Circuit breaker
 def test_breaker_opens_after_n_consecutive_failures_and_rejects_fast():
     gw, probe, clock, rec = make(breaker_threshold=3, breaker_cooldown_seconds=30)
     info = session()
@@ -188,7 +186,7 @@ def test_half_open_probe_closes_the_breaker_on_success_and_audits_every_change()
         refused(gw, info, "TOOL_FAILED")
     clock.t += 30
     probe.mode = "ok"
-    assert isinstance(call(gw, info), ToolResult)  # the probe
+    assert isinstance(call(gw, info), ToolResult)  # the trial call
     assert [s for _, _, s in rec.breaker] == [lim.OPEN, lim.HALF_OPEN, lim.CLOSED]
     assert gw.breaker_state(info.tenant_id, "demo.read") == lim.CLOSED
     assert isinstance(call(gw, info), ToolResult)
@@ -201,7 +199,7 @@ def test_failed_probe_opens_again_for_a_new_cooldown():
     for _ in range(2):
         refused(gw, info, "TOOL_FAILED")
     clock.t += 30
-    refused(gw, info, "TOOL_FAILED")  # the probe fails
+    refused(gw, info, "TOOL_FAILED")  # the trial call fails
     assert [s for _, _, s in rec.breaker] == [lim.OPEN, lim.HALF_OPEN, lim.OPEN]
     clock.t += 29
     refused(gw, info, "TOOL_CIRCUIT_OPEN")
@@ -248,7 +246,7 @@ def test_limits_are_validated():
              args_model=NoArgs, output_model=Out, handler=Probe(), limits={"timeout_seconds": 1})
 
 
-# ---- TOOL-04 budgets -------------------------------------------------------------------------------------------
+# Budgets
 def test_iteration_cap():
     b = RunBudget(max_iterations=2)
     b.charge_iteration()
@@ -269,7 +267,7 @@ def test_tool_call_cap():
 def test_token_cap_counts_amounts_not_calls():
     b = RunBudget(max_tokens=10)
     b.charge_tokens(6)
-    b.charge_tokens(4)  # exactly the cap is allowed
+    b.charge_tokens(4)  # exactly the limit is fine
     with pytest.raises(BudgetExceeded) as err:
         b.charge_tokens(1)
     assert err.value.code == BUDGET_TOKENS and b.tokens == 10
@@ -303,12 +301,12 @@ def test_gateway_charges_every_call_and_refuses_over_budget_before_anything_runs
     gw, probe, _, rec = make()
     info, budget = session(), RunBudget(max_tool_calls=2)
     call(gw, info, budget)
-    with pytest.raises(ToolError):  # a refused call (unknown tool) still counts
+    with pytest.raises(ToolError):  # no such tool, but it counts
         gw.call(info, "tester", "nope.nope", {}, budget=budget)
     refused(gw, info, BUDGET_TOOL_CALLS, budget)
     assert probe.calls == 1
     assert (rec.records[-1].outcome, rec.records[-1].code) == ("DENIED", BUDGET_TOOL_CALLS)
-    refused(gw, info, BUDGET_TOOL_CALLS, budget)  # and it stays refused
+    refused(gw, info, BUDGET_TOOL_CALLS, budget)  # and again
     assert call(gw, info) is not None, "a call with no budget is not affected"
 
 

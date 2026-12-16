@@ -1,4 +1,4 @@
-"""Does a small wrapper close the unencrypted-blob gap without breaking the saver? Throwaway."""
+"""Third throwaway test for decision D-01: can a small wrapper refuse values that are not encrypted?"""
 import os, uuid, ormsgpack, psycopg
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 from psycopg.rows import dict_row

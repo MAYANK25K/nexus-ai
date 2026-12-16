@@ -1,11 +1,7 @@
-"""Tool limits (TOOL-02, threat T17): timeout, rate limit and circuit breaker. Pure logic, no database.
+"""Three brakes for tools: a time limit, a limit on calls per minute, and a circuit breaker.
 
-All state is IN PROCESS memory, per (tenant, tool) key: one tenant's failures or traffic can never open the breaker or
-use the rate limit of another tenant. With several API processes each keeps its own counters (so the real limit is the
-setting times the number of processes), and a restart forgets them. A shared store is a later step.
-
-Time comes from an injected clock (monotonic seconds) so tests never sleep. The only real waiting is the handler
-deadline in run_with_deadline.
+The counters live in the memory of this process. Two API processes count separately, and a restart forgets everything.
+The clock is passed in, so the tests can jump ahead instead of waiting.
 """
 import threading
 from dataclasses import dataclass
@@ -15,12 +11,13 @@ OK, ERROR, TIMEOUT = "OK", "ERROR", "TIMEOUT"
 
 
 class RateLimiter:
-    """Fixed window: at most `limit` calls per key in each window of `window` seconds."""
+    """At most `limit` calls in each window of `window` seconds. The count starts again with every window, so around the
+    border twice as many can pass in a short time. Good enough to stop a loop."""
 
     def __init__(self, clock):
         self._clock = clock
         self._lock = threading.Lock()
-        self._windows: dict = {}  # key -> [window_start, count]
+        self._windows: dict = {}  # key -> [start of the window, calls so far]
 
     def allow(self, key, limit: int, window: float) -> bool:
         now = self._clock()
@@ -43,10 +40,10 @@ class _Breaker:
 
 
 class CircuitBreaker:
-    """CLOSED -> OPEN after `threshold` consecutive failures. OPEN rejects fast until `cooldown` has passed, then the
-    next call becomes the single HALF_OPEN probe (other calls are still rejected while it runs). A good probe closes
-    the breaker, a bad one opens it again for a new cool-down. Every method returns the state changes it made, so the
-    caller can audit them."""
+    """Like a fuse. CLOSED lets calls through. After `threshold` failures in a row it is OPEN and refuses at once, so a
+    broken tool is left alone. After `cooldown` seconds one trial call may pass (HALF_OPEN) and decides what comes next.
+
+    The methods return the state changes, because the caller writes them to the audit log."""
 
     def __init__(self, clock):
         self._clock = clock
@@ -58,7 +55,7 @@ class CircuitBreaker:
             return self._items.get(key, _Breaker()).state
 
     def before_call(self, key, cooldown: float) -> tuple[bool, list[str]]:
-        """(allowed, state changes)."""
+        """May this call go through, and which states changed."""
         with self._lock:
             b = self._items.setdefault(key, _Breaker())
             if b.state == CLOSED:
@@ -66,7 +63,7 @@ class CircuitBreaker:
             if b.state == OPEN and self._clock() - b.opened_at >= cooldown:
                 b.state, b.probing = HALF_OPEN, True
                 return True, [HALF_OPEN]
-            return False, []  # OPEN in cool-down, or a probe is already running
+            return False, []  # still cooling down, or the trial call is on its way
 
     def success(self, key) -> list[str]:
         with self._lock:
@@ -87,10 +84,10 @@ class CircuitBreaker:
 
 
 def run_with_deadline(fn, seconds: float):
-    """Run fn() with a deadline. Returns (OK, value), (ERROR, None) or (TIMEOUT, None); the exception is not kept.
+    """Wait at most `seconds` for fn(). Returns (OK, value), (ERROR, None) or (TIMEOUT, None).
 
-    The call runs in a daemon thread. Python cannot kill a thread, so a timed-out handler may keep running in the
-    background until it returns on its own: the circuit breaker is what bounds how many such threads pile up."""
+    Python cannot stop a thread. A call that hangs goes on in the background after we gave up, so a real tool needs its
+    own network timeout too. The rate limit and the breaker only slow down how fast such threads add up."""
     box: dict = {}
     done = threading.Event()
 

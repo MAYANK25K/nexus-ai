@@ -1,10 +1,8 @@
-"""The ONLY place that creates a LangSmith client or traces anything (layers 1, 4 and 6).
+"""The only file that creates a LangSmith client. Everything that leaves goes through scrub_run_ops().
 
-What the spike found about the pinned SDK (langsmith 0.16.8, re-proven on 0.16.12), proven by tests/test_langsmith_privacy.py:
-- hide_inputs, hide_outputs and hide_metadata cover inputs, outputs and metadata.
-- They do NOT cover: tags, error text, attachments, run names or streamed events.
-- process_buffered_run_ops sees every run just before it is sent, so it is our last line of defence.
-So we use both, and we also convert errors to codes before the SDK ever sees them.
+The hide_* options of the SDK cover inputs, outputs and metadata. They miss tags, error texts, attachments, run names
+and streamed events, so we clean every run once more right before it is sent. tests/test_langsmith_privacy.py checks
+this with the pinned SDK version; run it before you update langsmith.
 """
 import functools
 import inspect
@@ -23,8 +21,8 @@ from nexus_api.observability.langsmith.projection import (
     CODE, ERROR_PLACEHOLDER, NAME, ProjectionError, check_backstop, project, project_metadata, safe_hook,
 )
 
-# Only these fields of a run may be sent. Anything else the SDK adds (for example "serialized", which can hold
-# a model's settings and prompts) is dropped, so a new SDK field can never leak by surprise.
+# Only these fields of a run may be sent. The SDK also adds others, for example "serialized", which can hold a model's
+# settings and prompts. With a list of allowed fields, a new one in a later version cannot leak by surprise.
 ALLOWED_OP_KEYS = {"id", "trace_id", "dotted_order", "parent_run_id", "run_type", "session_name", "session_id",
                    "start_time", "end_time", "name", "tags", "inputs", "outputs", "extra", "events", "attachments",
                    "error"}
@@ -33,7 +31,7 @@ _KEEP_ON_FAILURE = ("id", "trace_id", "dotted_order", "parent_run_id", "run_type
 
 
 class TracedFailure(Exception):
-    """What the SDK sees instead of the real exception: its message is a code, never data."""
+    """The SDK sees this instead of the real exception, whose message could quote a prompt."""
 
 
 def error_code(exc: BaseException) -> str:
@@ -44,21 +42,21 @@ def error_code(exc: BaseException) -> str:
 
 
 def _safe_events(op: dict) -> list:
-    """Keep that an event happened (for example a streamed token), never what it contained."""
+    """Keep that something happened and when, for example a streamed word, but not what it was."""
     return [{"name": str(e.get("name", ""))[:40], "time": e.get("time")}
             for e in (op.get("events") or []) if isinstance(e, dict)]
 
 
 def _scrub_op(op: dict) -> dict:
     op = {k: v for k, v in op.items() if k in ALLOWED_OP_KEYS}
-    op["tags"] = []                                              # tags are not covered by any hook
-    op["attachments"] = {}                                       # nor are attachments
+    op["tags"] = []
+    op["attachments"] = {}
     if op.get("error"):
-        op["error"] = ERROR_PLACEHOLDER                          # nor error text
+        op["error"] = ERROR_PLACEHOLDER  # so in LangSmith every error is just "ERROR"
     name = op.get("name")
     op["name"] = name if isinstance(name, str) and NAME.match(name) else "unnamed"
     extra = op.get("extra") or {}
-    op["extra"] = {"metadata": project_metadata(extra.get("metadata"))}   # drop runtime, invocation params, etc.
+    op["extra"] = {"metadata": project_metadata(extra.get("metadata"))}  # drops the model's settings too
     op["events"] = _safe_events(op)
     for side in ("inputs", "outputs"):
         if op.get(side) is not None:
@@ -75,7 +73,7 @@ def _minimal(op: dict) -> dict:
 
 
 def scrub_run_ops(ops):
-    """Last line of defence, called by the SDK right before sending. Any failure drops the content (LS-03)."""
+    """The SDK calls this right before sending. If cleaning one run fails, only its ids and times are sent."""
     out = []
     for op in ops:
         try:
@@ -89,7 +87,7 @@ def build_client(settings: LangSmithSettings, policy: TenantPolicy) -> Client:
     if policy is TenantPolicy.OFF:
         raise ValueError("a tenant with tracing off never gets a client")
     if policy is TenantPolicy.METADATA_ONLY:
-        hide_in = hide_out = (lambda data: {})                    # content never leaves at this level
+        hide_in = hide_out = (lambda data: {})  # the content stays here
     else:
         hide_in = hide_out = safe_hook(project)
     return Client(
@@ -108,11 +106,11 @@ def build_client(settings: LangSmithSettings, policy: TenantPolicy) -> Client:
 @contextmanager
 def trace_run(client: Optional[Client], settings: LangSmithSettings, policy: TenantPolicy,
               tenant_id=None, agent: str = "unknown", rng=None):
-    """Trace the code inside this block only if the gate says yes. Otherwise nothing is sent, not even a request."""
+    """Trace this block if the gate says yes. Otherwise nothing is sent at all."""
     allowed = client is not None and (tracing_allowed(settings, policy) if rng is None
                                       else tracing_allowed(settings, policy, rng))
     if not allowed:
-        with tracing_context(enabled=False):  # also overrides a global LANGSMITH_TRACING=true on this machine
+        with tracing_context(enabled=False):  # wins over LANGSMITH_TRACING=true on this machine
             yield
         return
     meta = {"environment": settings.environment, "agent": agent}
@@ -129,7 +127,8 @@ def _reject_attachments(args, kwargs):
 
 
 def traced(name: str):
-    """Decorator for the functions we want traced. Fixed name, no tags, errors become codes."""
+    """Put this on a function to see it in LangSmith. The caller still gets the original exception, only LangSmith gets
+    a replacement. A generator needs its own wrapper, because its errors only come while somebody reads it."""
     if not NAME.match(name):
         raise ValueError("trace names are lower-case words, digits, dots, dashes and underscores")
 

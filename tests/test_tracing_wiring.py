@@ -1,6 +1,4 @@
-"""Tracing wired into the real supervisor (decision D-37): LS-01, LS-02 and LS-03 hold for a real run.
-
-The supervisor graph runs with a fake LangSmith server that records every byte; no account and no internet.
+"""The same question for a real supervisor run: the trace arrives, and no text of the incident or the runbook is in it.
 """
 import time
 import uuid
@@ -17,7 +15,7 @@ from nexus_api.observability.langsmith.runtime import Tracer, tracer_from_env
 from nexus_api.workflow.llm import RuleBasedFakeLLM
 from test_supervisor import SUPPORT, Run, hit
 
-# assembled at run time so that secret scanners do not mistake this file for a leak
+# Put together here, so that a secret scanner does not take it for a real key.
 CANARIES = ["CANARYINCIDENT the VPN password of bob is " + "hunter2", "canary.person" + "@example.com",
             "CANARYDOCUMENT confidential salary table"]
 
@@ -45,7 +43,7 @@ def supervise(tracer, tenant):
     run = Run(text=CANARIES[0] + " " + CANARIES[1], hits=[hit(SUPPORT + " " + CANARIES[2])])
     with tracer.run(tenant, "supervisor"):
         outcome = run.run(RuleBasedFakeLLM())
-    assert outcome.recommendation == "RESTART"  # tracing never changes what the run does
+    assert outcome.recommendation == "RESTART"  # the result is the same as without tracing
     if tracer.client is not None:
         tracer.client.flush()
 
@@ -74,12 +72,12 @@ def test_when_the_gate_says_no_nothing_is_sent_even_if_the_machine_has_tracing_s
     monkeypatch.setenv("LANGSMITH_ENDPOINT", fake.url)
     monkeypatch.setenv("LANGSMITH_API_KEY", "ls-fake-key")
     langsmith_utils.get_env_var.cache_clear()
-    monkeypatch.setattr(run_trees, "_CLIENT", None)  # the SDK keeps one global client; this test needs a fresh one
+    monkeypatch.setattr(run_trees, "_CLIENT", None)  # the SDK keeps one client for the whole process
     try:
         supervise(Tracer(settings(fake, **over), policy), uuid.uuid4())
-        flush_everything()  # sending happens in the background: wait before claiming that nothing was sent
+        flush_everything()  # sending happens in the background, so wait first
         assert fake.run_requests() == []
-        RunnableLambda(lambda x: x).invoke("control")  # outside our gate the global switch does send
+        RunnableLambda(lambda x: x).invoke("control")  # without our code around it, the global switch does send
         fake.wait_for_runs()
         assert fake.run_requests(), "control failed: the global switch sends nothing, so this test proves nothing"
     finally:

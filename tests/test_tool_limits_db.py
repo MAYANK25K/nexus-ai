@@ -1,7 +1,6 @@
-"""Phase 4 MVP: TOOL-02 and TOOL-04 against a real PostgreSQL: the audit trail of limits and breaker changes, and the
-workflow run that STOPS on a budget (migration 019, decision D-32).
+"""The same limits with a real database: what the audit log shows, and how a run stops when its budget is gone.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Needs a real PostgreSQL. Without one the tests are skipped, unless REQUIRE_DB=1 is set as in CI.
 """
 import uuid
 
@@ -52,7 +51,7 @@ def events(tenant_id, like):
         tenant_id, like).fetchall()]
 
 
-# ---- TOOL-02 audit ---------------------------------------------------------------------------------------------
+# The audit log shows the limits
 def test_timeout_rate_limit_and_breaker_changes_are_all_audited_and_the_chain_verifies(svc, keys, tenant):
     state, clock = {"fail": True}, Clock()
 
@@ -73,8 +72,8 @@ def test_timeout_rate_limit_and_breaker_changes_are_all_audited_and_the_chain_ve
     assert [code_of(), code_of(), code_of()] == ["TOOL_FAILED", "TOOL_FAILED", "TOOL_CIRCUIT_OPEN"]
     clock.t += 30
     state["fail"] = False
-    assert gw.call(info, "tester", "demo.read", {}).output.state == "OK"  # the half-open probe closes it
-    assert code_of() == "TOOL_RATE_LIMITED"  # the 5th call in the window
+    assert gw.call(info, "tester", "demo.read", {}).output.state == "OK"  # the trial call works and closes the breaker
+    assert code_of() == "TOOL_RATE_LIMITED"  # the fifth call in this minute
     assert calls(tenant) == [("REJECTED", "TOOL_FAILED"), ("REJECTED", "TOOL_FAILED"), ("DENIED", "TOOL_CIRCUIT_OPEN"),
                              ("OK", None), ("DENIED", "TOOL_RATE_LIMITED")]
     changes = events(tenant, "BREAKER_%")
@@ -112,7 +111,7 @@ def test_budget_refusal_is_audited_as_tool_denied(svc, keys, tenant):
     assert events(tenant, "TOOL_DENIED")[0][1]["reason"] == "BUDGET_TOOL_CALLS"
 
 
-# ---- TOOL-04 workflow ------------------------------------------------------------------------------------------
+# A run stops when its budget is gone
 def run_row(tenant_id, iid):
     return admin_sql("SELECT state, stop_code, approval_id, execution_id, recommendation FROM app.workflow_runs "
                      "WHERE incident_id = %s", iid).fetchone()
@@ -131,7 +130,7 @@ def approvals(tenant_id):
     ({"max_iterations": 1}, "BUDGET_ITERATIONS", "ROUTED"),
     ({"max_tool_calls": 0}, "BUDGET_TOOL_CALLS", "ROUTED"),
     ({"max_tokens": 0}, "BUDGET_TOKENS", "REPORTED"),
-    ({"max_tokens": 5}, "BUDGET_TOKENS", "REPORTED"),  # the router now sends a prompt (D-33); ROUTED: test_supervisor_db
+    ({"max_tokens": 5}, "BUDGET_TOKENS", "REPORTED"),  # already the first prompt is too big
 ])
 def test_investigation_over_budget_stops_the_run_audited_with_no_proposal(s, budget, code, from_state):
     iid = report(s)
@@ -145,7 +144,7 @@ def test_investigation_over_budget_stops_the_run_audited_with_no_proposal(s, bud
     assert (payload["stop_code"], payload["from_state"]) == (code, from_state)
     assert set(payload) >= {"iterations", "tool_calls", "tokens"}
     assert admin_sql("SELECT status FROM app.incidents WHERE id = %s", iid).fetchone()[0] == "CLOSED"
-    # nothing can be proposed or approved afterwards
+    # afterwards nobody can ask for an approval
     set_budget(s)
     assert s.op.send("POST", f"/incidents/{iid}/request-action").json() == {"code": "STATE_CONFLICT"}
     assert approvals(s.tenant) == 0
@@ -195,13 +194,13 @@ def test_default_budget_lets_the_normal_slice_through(s):
 def test_the_database_itself_refuses_a_bad_stop(s):
     iid = report(s)
     investigate(s, iid)
-    for sql in ("UPDATE app.workflow_runs SET state = 'STOPPED' WHERE incident_id = %s",  # no stop_code
+    for sql in ("UPDATE app.workflow_runs SET state = 'STOPPED' WHERE incident_id = %s",  # without a reason
                 "UPDATE app.workflow_runs SET state = 'STOPPED', stop_code = 'WHATEVER' WHERE incident_id = %s",
-                "UPDATE app.workflow_runs SET stop_code = 'BUDGET_TOKENS' WHERE incident_id = %s"):  # not STOPPED
+                "UPDATE app.workflow_runs SET stop_code = 'BUDGET_TOKENS' WHERE incident_id = %s"):  # not stopped
         with pytest.raises(psycopg.Error):
             admin_sql(sql, iid)
     admin_sql("UPDATE app.workflow_runs SET state = 'STOPPED', stop_code = 'BUDGET_TOKENS' WHERE incident_id = %s", iid)
-    for new in ("INVESTIGATED", "EXECUTING", "REPORTED"):  # STOPPED is final
+    for new in ("INVESTIGATED", "EXECUTING", "REPORTED"):  # there is no way back
         with pytest.raises(psycopg.Error):
             admin_sql("UPDATE app.workflow_runs SET state = %s, stop_code = NULL WHERE incident_id = %s", new, iid)
 

@@ -1,4 +1,4 @@
-"""Follow-up: what does the encrypted serializer really protect? Throwaway."""
+"""Second throwaway test for decision D-01: what does the encrypted serializer really protect?"""
 import os, uuid, json, sys
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 import psycopg, ormsgpack
@@ -24,11 +24,11 @@ with psycopg.connect(H, autocommit=True, row_factory=dict_row) as c:
     print("metadata readable:", "CANARY-META" in row["m"])
     for b in blobs: print("blob", b["channel"], b["type"], "plaintext visible:", b"CANARY" in bytes(b["blob"] or b""))
     for w in writes: print("write", w["type"], "plaintext visible:", b"CANARY" in bytes(w["blob"]))
-    # attacker with write access swaps an encrypted blob for an unencrypted one
+    # somebody with write access replaces an encrypted value by a plain one
     c.execute("UPDATE checkpoint_blobs SET type='msgpack', blob=%s WHERE thread_id=%s AND channel='obj'", (ormsgpack.packb({"k": "FORGED"}), tid))
     try: print("unencrypted forged blob accepted:", s.get_tuple(cfg).checkpoint["channel_values"]["obj"])
     except Exception as e: print("forged blob rejected:", type(e).__name__, e)
-    # strict msgpack: crafted constructor payload naming a non-allowed callable
+    # a forged value that asks the reader to call a function that is not on the list
     marker = "/tmp/phase0.80gz/spike/pwned"
     ext = ormsgpack.Ext(0, ormsgpack.packb(("os", "system", f"touch {marker}")))
     c.execute("UPDATE checkpoint_blobs SET type='msgpack', blob=%s WHERE thread_id=%s AND channel='obj'", (ormsgpack.packb(ext), tid))
