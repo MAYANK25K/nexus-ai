@@ -33,7 +33,7 @@ export default function Admin({ me }: { me: Me }) {
       {!data ? <Loading error={error} retry={reload} /> : <>
         <table className="tbl">
           <thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Sign-in code</th>
-            <th scope="col">Status</th><td></td></tr></thead>
+            <th scope="col">Status</th><th scope="col"><span className="sr">Actions</span></th></tr></thead>
           <tbody>{shown.map((p) => (
             <tr key={p.user_id}>
               <td><b>{person(p.email)}</b><small>{p.email}</small></td>

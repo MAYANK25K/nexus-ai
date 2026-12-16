@@ -6,6 +6,7 @@ import { App } from './App'
 import { useLoad } from './hooks'
 import Help, { split } from './portals/Help'
 import Approvals from './portals/Approvals'
+import Admin from './portals/Admin'
 import Audit from './portals/Audit'
 import Operations from './portals/Operations'
 import type { AuditCheck, Detail, Me } from './types'
@@ -299,6 +300,31 @@ test('a page left alone stops asking, so the server can sign the person out', as
   } finally {
     vi.useRealTimers()
   }
+})
+
+// Admin
+test('changing a role asks for the code first, then the password, then changes the role; every column has a name', async () => {
+  const person = (id: string, email: string, role: string, you = false) => ({
+    user_id: id, email, role, status: 'active', mfa: true, reset_id: null, reset_effective_at: null, you })
+  answers['GET /admin/users'] = { users: [person('a', 'nina@example.test', 'ORG_ADMIN', true), person('b', 'omar@example.test', 'MANAGER')] }
+  answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'fresh' }
+  answers['POST /auth/reauth'] = {}
+  answers['PUT /admin/users/b/role'] = {}
+  const user = userEvent.setup()
+  render(<Admin me={me('ORG_ADMIN')} />)
+  expect(await screen.findByRole('columnheader', { name: 'Actions' })).toBeTruthy()
+  expect(screen.getAllByRole('columnheader')).toHaveLength(5)
+  await user.click(screen.getByRole('button', { name: 'Change omar@example.test' }))
+  const box = screen.getByRole('dialog', { hidden: true })
+  await user.click(within(box).getByRole('button', { name: 'Change role', hidden: true }))
+  await user.selectOptions(within(box).getByLabelText('New role'), 'AUDITOR')
+  await user.type(within(box).getByLabelText('Your password'), 'a long password')
+  await user.type(within(box).getByLabelText('Your sign-in code'), '123456')
+  await user.click(within(box).getByRole('button', { name: 'Change role to Auditor', hidden: true }))
+  await waitFor(() => expect(posts()).toEqual(['/auth/mfa/verify', '/auth/reauth', '/admin/users/b/role']))
+  expect(sent.find((s) => s.path === '/admin/users/b/role')!.body).toEqual({ role: 'AUDITOR' })
+  expect(sent.find((s) => s.path === '/admin/users/b/role')!.csrf).toBe('fresh')
+  await within(box).findByText(/now Auditor and was signed out everywhere/, {}, { timeout: 2000 })
 })
 
 // Audit
