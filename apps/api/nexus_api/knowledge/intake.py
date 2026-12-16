@@ -13,6 +13,7 @@ import re
 import unicodedata
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,7 +110,7 @@ def check_docx(data: bytes) -> None:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         infos = archive.infolist()
-    except (zipfile.BadZipFile, ValueError, OSError):
+    except (zipfile.BadZipFile, NotImplementedError, ValueError, OSError):
         raise IntakeRejected("BAD_ARCHIVE") from None
     with archive:
         if len(infos) > MAX_ZIP_ENTRIES:
@@ -124,6 +125,10 @@ def check_docx(data: bytes) -> None:
                 raise IntakeRejected("PATH_TRICK")  # a symbolic link
             if info.flag_bits & 0x1:
                 raise IntakeRejected("ENCRYPTED")
+            # Word uses only these two. The others are a risk: older Python versions unpack bzip2 and LZMA without a limit,
+            # so a few hundred bytes could fill the memory of the web server.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise IntakeRejected("BAD_ARCHIVE")
             total += info.file_size
             if total > MAX_UNCOMPRESSED_BYTES:
                 raise IntakeRejected("ARCHIVE_BOMB")
@@ -142,7 +147,7 @@ def check_docx(data: bytes) -> None:
             try:
                 with archive.open(info) as entry:
                     head = entry.read(8)
-            except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError, EOFError, ValueError):
+            except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, OSError, EOFError, ValueError):
                 raise IntakeRejected("BAD_ARCHIVE") from None
             if head.startswith(ARCHIVE_MAGICS):
                 raise IntakeRejected("NESTED_ARCHIVE")

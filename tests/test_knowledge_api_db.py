@@ -139,6 +139,7 @@ def test_docx_upload_is_parsed_in_the_subprocess_into_a_draft(org):
     (b"%PDF-1.7\n", "runbook.pdf", "UNSUPPORTED_YET"),
     (b"line one\x00line two", "runbook.txt", "NUL_BYTE"),
     (b"", "runbook.txt", "EMPTY"),
+    (GOOD_DOCX[:60] + b"\xff" * 10 + GOOD_DOCX[70:], "runbook.docx", "BAD_ARCHIVE"),  # damaged on the way
 ])
 def test_file01_malicious_upload_is_rejected_with_a_code_and_audited(org, data, filename, code):
     r = upload(org.author, org.doc, data, filename=filename)

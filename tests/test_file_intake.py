@@ -163,6 +163,22 @@ def test_file01_zip_that_is_not_a_docx_or_is_broken():
     assert rejected(b"PK\x03\x04" + b"garbage" * 10) == "BAD_ARCHIVE"
 
 
+def test_file01_damaged_docx_is_refused_and_not_a_server_error():
+    broken = bytearray(docx())
+    at = broken.find(b"word/document.xml") + len("word/document.xml")
+    broken[at:at + 6] = b"\xff" * 6  # the compressed data itself is nonsense
+    assert rejected(bytes(broken)) == "BAD_ARCHIVE"
+    future = bytearray(docx())
+    struct.pack_into("<H", future, future.find(b"PK\x01\x02") + 6, 99)  # claims to need ZIP version 9.9
+    assert rejected(bytes(future)) == "BAD_ARCHIVE"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_file01_only_the_compression_that_word_uses(method):
+    data = make_zip([("[Content_Types].xml", "<Types/>"), ("word/document.xml", DOC.format(paragraph("hello")), method)])
+    assert rejected(data) == "BAD_ARCHIVE"
+
+
 def test_file01_filenames_are_sanitised():
     assert intake.sanitize_filename("../../etc/passwd") == "passwd"
     assert intake.sanitize_filename("C:\\Users\\x\\a b<>.docx") == "a_b__.docx"
