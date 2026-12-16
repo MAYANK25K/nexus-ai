@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { call, explain } from '../api'
 import { person, ROLE_NAMES, when } from '../format'
-import { useLoad } from '../hooks'
+import { useLoad, useOneAtATime } from '../hooks'
 import type { Me, Person, Role } from '../types'
 import { CodeInput, Loading, Modal, Note, Pill, Problem } from '../ui'
 
@@ -62,8 +62,8 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
   const [done, setDone] = useState('')
   const name = person(p.email)
 
-  const run = async (work: () => Promise<string>) => {
-    if (busy) return
+  const once = useOneAtATime()
+  const run = (work: () => Promise<string>) => once(async () => {
     setBusy(true)
     setError('')
     setDone('')
@@ -76,7 +76,7 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
     setCode('')
     await onChanged()
     setBusy(false)
-  }
+  })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     void run(async () => {

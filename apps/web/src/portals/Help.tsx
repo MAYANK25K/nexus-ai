@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { call, explain } from '../api'
 import { person, when } from '../format'
-import { useLoad, useNow, useOpenIncident } from '../hooks'
+import { useLoad, useNow, useOneAtATime, useOpenIncident } from '../hooks'
 import { Inbox, Line, type Stop } from '../incident'
 import type { Detail, Incident, Me, State } from '../types'
 import { Loading, Problem } from '../ui'
@@ -72,17 +72,20 @@ function Ask({ name, onSent }: { name: string; onSent: (id: string) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const box = useRef<HTMLTextAreaElement>(null)
-  const send = async (e: FormEvent) => {
+  const once = useOneAtATime()
+  const send = (e: FormEvent) => {
     e.preventDefault()
-    if (!message.trim() || busy) return
-    setBusy(true)
-    setError('')
-    try {
-      onSent((await call<{ incident_id: string }>('POST', '/incidents', split(message))).incident_id)
-    } catch (err) {
-      setError(explain(err)) // the text stays in the box so nothing has to be typed again
-      setBusy(false)
-    }
+    if (!message.trim()) return
+    return once(async () => {
+      setBusy(true)
+      setError('')
+      try {
+        onSent((await call<{ incident_id: string }>('POST', '/incidents', split(message))).incident_id)
+      } catch (err) {
+        setError(explain(err)) // the text stays in the box so nothing has to be typed again
+        setBusy(false)
+      }
+    })
   }
   const untouched = !message || STARTERS.some(([, text]) => text === message)
   return (

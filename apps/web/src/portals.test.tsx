@@ -92,6 +92,26 @@ test('approving needs the tick and a code, checks the code first and sends the h
   expect(decision.csrf).toBe('token-2')
 })
 
+test('pressing Approve twice sends one decision', async () => {
+  serve(detail())
+  answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'token-2' }
+  answers[`POST /incidents/${ID}/decision`] = {}
+  const user = userEvent.setup()
+  render(<Approvals />)
+  await user.click(await screen.findByRole('button', { name: 'Approve restart' }))
+  const box = screen.getByRole('dialog', { hidden: true })
+  await user.type(within(box).getByLabelText('Your sign-in code'), '123456')
+  await user.click(within(box).getByRole('checkbox', { hidden: true }))
+  const form = box.querySelector('form')!
+  await act(async () => {
+    // two submits in the same moment, as a keyboard repeat or a very fast double click would send
+    form.requestSubmit()
+    form.requestSubmit()
+  })
+  await waitFor(() => expect(posts()).toContain(`/incidents/${ID}/decision`))
+  expect(posts()).toEqual(['/auth/mfa/verify', `/incidents/${ID}/decision`])
+})
+
 test('a wrong code sends no decision and says so', async () => {
   serve(detail())
   answers['POST /auth/mfa/verify'] = reply(400, { code: 'MFA_INVALID' })
@@ -378,6 +398,19 @@ test('an employee is not told that IT is looking before anyone has', async () =>
 })
 
 // Help
+test('sending a request twice in the same moment makes one request', async () => {
+  answers['GET /incidents'] = { everyone: false, incidents: [] }
+  answers['POST /incidents'] = { incident_id: ID }
+  answers[`GET /incidents/${ID}/detail`] = { incident_id: ID, title: 'x', description: '', state: 'REPORTED', incident_status: 'OPEN', created_at: ago(), timeline: [] }
+  const user = userEvent.setup()
+  render(<Help me={me('EMPLOYEE')} />)
+  await user.type(await screen.findByLabelText('What is wrong, and since when?'), 'VPN drops')
+  const form = screen.getByRole('button', { name: 'Send to IT' }).closest('form')!
+  await act(async () => { form.requestSubmit(); form.requestSubmit() })
+  await waitFor(() => expect(posts()).toContain('/incidents'))
+  expect(posts().filter((p) => p === '/incidents')).toHaveLength(1)
+})
+
 test('one message becomes a title and a description that the server accepts', () => {
   expect(split(' VPN drops ')).toEqual({ title: 'VPN drops', description: '' })
   expect(split('VPN drops\nsince 9:00')).toEqual({ title: 'VPN drops', description: 'VPN drops\nsince 9:00' })

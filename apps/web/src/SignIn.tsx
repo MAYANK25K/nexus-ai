@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { ApiError, call, explain } from './api'
+import { useOneAtATime } from './hooks'
 import { QrCode } from './QrCode'
 import type { Me } from './types'
 import { CodeInput, Logo, Note, Problem } from './ui'
@@ -9,18 +10,20 @@ import { CodeInput, Logo, Note, Problem } from './ui'
 function useSubmit() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const run = (work: () => Promise<void>) => async (e?: FormEvent) => {
+  const once = useOneAtATime()
+  const run = (work: () => Promise<void>) => (e?: FormEvent) => {
     e?.preventDefault()
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await work()
-    } catch (err) {
-      setError(explain(err))
-    } finally {
-      setBusy(false)
-    }
+    return once(async () => {
+      setBusy(true)
+      setError('')
+      try {
+        await work()
+      } catch (err) {
+        setError(explain(err))
+      } finally {
+        setBusy(false)
+      }
+    })
   }
   return { busy, error, run }
 }

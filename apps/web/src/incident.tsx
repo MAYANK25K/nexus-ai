@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { call, explain } from './api'
 import { environment, EVENT_NAMES, left, person, risk, SERVICE_STATE, STATE_NAMES, time, when } from './format'
-import { mayAskAgain } from './hooks'
+import { mayAskAgain, useOneAtATime } from './hooks'
 import type { Approval, Detail, Incident, State } from './types'
 import { CodeInput, Modal, Pill, Problem, riskTone } from './ui'
 
@@ -238,8 +238,8 @@ export function DecideModal({ d, approve, onClose, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const name = a.action.args.service ?? a.action.tool
-  const send = async () => {
-    if (busy) return
+  const once = useOneAtATime()
+  const send = () => once(async () => {
     setBusy(true)
     setError('')
     try {
@@ -254,7 +254,7 @@ export function DecideModal({ d, approve, onClose, onDone }: {
     }
     await onDone()
     onClose()
-  }
+  })
   return (
     <Modal title={approve ? `Approve: restart ${name}` : `Reject: restart ${name}`} onClose={onClose} busy={busy}>
       <form onSubmit={(e) => { e.preventDefault(); void send() }}>

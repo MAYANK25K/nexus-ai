@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { call, explain } from '../api'
 import { environment, left, person, when } from '../format'
-import { useLoad, useNarrow, useNow, useOpenIncident } from '../hooks'
+import { useLoad, useNarrow, useNow, useOneAtATime, useOpenIncident } from '../hooks'
 import {
   Back, DecideModal, Decision, Facts, Fold, Handoff, History, Inbox, observed, Outcome, Sources, useFollow,
 } from '../incident'
@@ -74,8 +74,8 @@ function Case({ id, now, pin, back, refresh }: {
 function useAct(onDone: () => Promise<void>) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const act = async (path: string, body?: unknown) => {
-    if (busy) return
+  const once = useOneAtATime()
+  const act = (path: string, body?: unknown) => once(async () => {
     setBusy(true)
     setError('')
     try {
@@ -85,7 +85,7 @@ function useAct(onDone: () => Promise<void>) {
     }
     await onDone() // also after an error, so that the page shows what the server really has
     setBusy(false)
-  }
+  })
   return { busy, error, act }
 }
 

@@ -43,6 +43,21 @@ export function useLoad<T>(path: string | null, seconds = 0) {
   return { data, error, reload: load }
 }
 
+/** Lets an action start only when the last one has finished. Pressing a button twice in the same moment would get past
+ *  a `busy` state, because the screen has not been redrawn yet, but it cannot get past this flag. */
+export function useOneAtATime() {
+  const running = useRef(false)
+  return useCallback(async (work: () => Promise<void>) => {
+    if (running.current) return
+    running.current = true
+    try {
+      await work()
+    } finally {
+      running.current = false
+    }
+  }, [])
+}
+
 const PHONE = '(max-width: 860px)'
 
 /** On a phone the list and the open item are two separate screens, so nothing opens until someone picks it. */
