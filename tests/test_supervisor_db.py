@@ -12,6 +12,8 @@ import pytest
 
 from db.conn import connect_app
 from nexus_api.audit.chain import AuditKeys
+from nexus_api.knowledge.access import KnowledgeError
+from nexus_api.knowledge.retrieval import HashEmbedder, Retriever
 from nexus_api.tools.budget import RunBudget
 from nexus_api.tools.gateway import ToolGateway
 from nexus_api.tools.registry import freeze_allowlists
@@ -196,6 +198,29 @@ def test_ai13_a_restart_citing_evidence_not_retrieved_in_this_run_is_rejected(s,
     r = s.op.send("POST", f"/incidents/{iid}/request-action")
     assert (r.status_code, r.json()) == (409, {"code": "NO_RECOMMENDATION"})
     assert approvals(s.tenant) == 0
+
+
+@pytest.mark.parametrize("problem, code", [("EMBEDDER_UNAVAILABLE", "MODEL_UNAVAILABLE"),
+                                           ("LEAK_BLOCKED", "LEAK_BLOCKED")])
+def test_a_broken_search_refuses_the_check_and_it_can_be_tried_again(s, problem, code):
+    class Broken(HashEmbedder):
+        def embed(self, texts):
+            raise KnowledgeError(problem)
+
+    workflow, iid = s.app.state.workflow, report(s)
+    working, workflow._embedder = workflow._embedder, Broken()
+    assert post_investigate(s, iid).json() == {"code": code}
+    assert run_row(iid)[1:3] == ("ROUTED", None), "no result may be stored"
+    assert [p["code"] for p in events(s.tenant, "WORKFLOW_REFUSED")] == [code]
+    workflow._embedder = working
+    assert investigate(s, iid)["recommendation"] == "RESTART"
+
+
+def test_somebody_who_may_not_read_runbooks_gets_no_evidence(s, monkeypatch):
+    def forbidden(*args):
+        raise KnowledgeError("FORBIDDEN")
+    monkeypatch.setattr(Retriever, "search", forbidden)
+    assert investigate(s, report(s))["recommendation"] == "NO_EVIDENCE"
 
 
 # One budget for the whole run

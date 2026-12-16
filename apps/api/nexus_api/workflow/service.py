@@ -305,14 +305,17 @@ class WorkflowService:
         return self.view(info.tenant_id, iid)
 
     def _search(self, info: SessionInfo, query: str):
-        """Pieces of approved runbooks this user may read. If the search refuses, we go on without evidence, and without
-        evidence nothing is proposed."""
+        """Pieces of approved runbooks this user may read. Somebody without the right to read gets none, so nothing is
+        proposed. Any other problem has to stop the request: the result of a check is stored for good, and "no runbook
+        found" would be wrong if the search was only out of order for a minute."""
         with connect("nexus_app", self._password) as c:
             c.autocommit = True
             try:
                 return Retriever(c, self._embedder or default_embedder()).search(info.tenant_id, info.user_id, query)
-            except KnowledgeError:
-                return []
+            except KnowledgeError as exc:
+                if exc.code in ("FORBIDDEN", "NOT_A_MEMBER"):
+                    return []
+                raise WorkflowError("MODEL_UNAVAILABLE" if exc.code == "EMBEDDER_UNAVAILABLE" else exc.code) from None
 
     # IT operator: ask for the restart
     def request_action(self, raw: str, incident_id) -> RunView:
