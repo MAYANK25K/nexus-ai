@@ -96,3 +96,35 @@ def test_the_portals_never_turn_text_into_html_or_keep_secrets_in_the_browser():
         for bad in ("dangerouslySetInnerHTML", "innerHTML", "eval(", "new Function", "localStorage", "sessionStorage",
                     "document.cookie", "http://", "https://"):
             assert bad not in text, f"{bad} in {path.name}"
+
+
+def env_example_settings():
+    """The names in .env.example, also the ones that are commented out (optional settings)."""
+    text = (ROOT / ".env.example").read_text(encoding="utf-8")
+    return set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", text, re.M))
+
+
+def settings_read_by_the_code():
+    """Names the program reads from the environment, as quoted text in the code. tools/demo.py only writes .env."""
+    found = {}
+    for folder in ("apps", "worker", "tools", "db", "ops"):
+        for path in (ROOT / folder).rglob("*.py"):
+            if path.name == "demo.py" or "node_modules" in path.parts:
+                continue
+            for name in re.findall(r"""["']((?:NEXUS|POSTGRES)_[A-Z0-9_]+)["']""", path.read_text(encoding="utf-8")):
+                found.setdefault(name, path.name)
+    return found
+
+
+def test_every_setting_in_env_example_is_read_by_the_code():
+    # A setting that nothing reads makes a beginner believe it does something. This is how OLLAMA_MODEL got in.
+    read = settings_read_by_the_code()
+    names = env_example_settings()
+    assert len(names) > 30 and len(read) > 30, "the patterns above found too little"
+    assert not sorted(names - set(read)), "in .env.example but read by no code"
+
+
+def test_every_setting_the_code_reads_is_in_env_example():
+    missing = sorted(set(settings_read_by_the_code()) - env_example_settings())
+    assert not missing, f"read by the code but not in .env.example: {missing}"
+
