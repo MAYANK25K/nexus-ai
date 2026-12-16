@@ -1,7 +1,7 @@
-"""Reads shared by the portals' JSON API (web/portals.py) and the plain HTML screens (web/screens.py).
+"""Database reads that both the JSON routes (portals.py) and the HTML pages (screens.py) need.
 
-Fixed statements only, run as nexus_app under forced row security with the tenant (and the user, for the department
-predicate on chunks) set in the transaction.
+Every statement is fixed text and runs as nexus_app, so row security applies. The company and the user are set inside
+the transaction first; without them the database returns no rows.
 """
 import os
 from contextlib import contextmanager
@@ -20,7 +20,7 @@ CITED = ("SELECT c.id, d.title, c.text FROM chunks c "
 
 @contextmanager
 def tenant_tx(info, snapshot: bool = False):
-    """snapshot=True: every statement sees the same moment, so a check cannot mistake a new event for a broken one."""
+    """A transaction as nexus_app for this user's company. snapshot=True makes every statement see the same moment."""
     with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:
         c.autocommit = True
         with c.transaction():
@@ -38,9 +38,9 @@ def audit_keys(app) -> AuditKeys:
 
 
 def cited(app, info, view) -> list[tuple]:
-    """[(chunk id, document title or None, snippet or None)] in the order of the run. None: another department's
-    runbook, so the id only and never its text. Showing runbook text is a read of knowledge, so it is audited with ids
-    and counts only."""
+    """The sources a run cited, as (chunk id, document title, snippet) in the order of the run. Title and snippet are
+    None when the reader's department may not see that runbook: the page then shows the id and nothing else.
+    Reading runbook text counts as reading knowledge, so every call is written to the audit chain (counts only)."""
     if not view.citations:
         return []
     with tenant_tx(info) as c:

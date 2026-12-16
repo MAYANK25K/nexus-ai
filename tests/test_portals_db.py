@@ -1,7 +1,5 @@
-"""Phase 6: the read API behind the React portals (decision D-38). AUTHZ-01, AUTHZ-03, AUD-07 on the Audit portal.
-
-Who may open which route is proven by the route matrix in tests/test_api_db.py. Here: what each answer contains, and
-above all what it must not contain. Real PostgreSQL needed; must run in CI (REQUIRE_DB=1).
+"""The read routes behind the React site (AUTHZ-03, AUD-07). Who may open which route is tested in tests/test_api_db.py.
+Here: what each answer contains, and above all what it must not contain. Needs a real PostgreSQL (REQUIRE_DB=1 in CI).
 """
 import json
 import uuid
@@ -175,10 +173,10 @@ def test_admin_people_list_shows_codes_resets_and_no_secrets(w):
         w.svc.list_members(mgr.session)  # the service checks too, not only the route
 
 
-# ---- Audit portal ---------------------------------------------------------------------------------------------
+# Audit portal
 @pytest.fixture
 def anchors(tmp_path, monkeypatch):
-    """A signed anchor folder and the trust list for its key. Returns a function that writes one anchor now."""
+    """A folder for signed anchors and a trust list for its key. Returns a function that writes one anchor."""
     from Crypto.PublicKey import ECC
     signer = AnchorSigner.from_pem(ECC.generate(curve="ed25519").export_key(format="PEM").encode())
     (tmp_path / "anchors").mkdir()
