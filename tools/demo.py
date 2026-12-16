@@ -1,10 +1,11 @@
 """Run the demo on your own computer. Docker Desktop must be running.
 
     python tools/demo.py setup       first time: settings, database, tables, demo accounts, website
-    python tools/demo.py start       run the website at http://127.0.0.1:8000/  (Ctrl+C stops it)
+    python tools/demo.py start       every day: starts the database if needed, then the website at
+                                     http://127.0.0.1:8000/  (Ctrl+C stops the website)
     python tools/demo.py verify      check the audit record from outside the website
     python tools/demo.py passwords   give the five demo accounts new passwords and print them
-    python tools/demo.py stop        stop the demo database (its data stays)
+    python tools/demo.py stop        stop the demo database (its data stays; start brings it back)
 
 setup is safe to run again. It only fills settings that are missing or empty in .env, never changes one you set and
 never prints a secret. The demo account passwords are printed once. Everything stays on this computer.
@@ -123,13 +124,6 @@ def need_setup() -> None:
         raise SystemExit(NOT_SET_UP)
 
 
-def need_database() -> None:
-    port = int(os.environ["POSTGRES_PORT"])
-    if not port_in_use(port):
-        raise SystemExit(f"The demo database is not running (nothing answers on port {port}). Start Docker Desktop, "
-                         "then run:  python tools/demo.py setup   (it is safe to run again)")
-
-
 def build_portals() -> bool:
     """Install the locked packages and build apps/web. False if Node.js is missing; the plain pages still work."""
     npm = shutil.which("npm")
@@ -155,7 +149,8 @@ def stop() -> None:
     need_docker()
     load()
     compose("stop")
-    print("The demo database is stopped and its data is kept. To use the demo again, run:  python tools/demo.py setup")
+    print("The demo database is stopped and its data is kept. To use the demo again, run:  "
+          "python tools/demo.py start")
 
 
 def run(*argv: str, what: str = "", hint: str = "") -> None:
@@ -173,11 +168,17 @@ def start_database() -> None:
         port = os.environ["POSTGRES_PORT"]
         if port_in_use(int(port)):
             raise SystemExit(f"The database could not start: port {port} on this computer is used by another program. "
-                             "Close that program, or pick a free number and run setup again (PowerShell: "
+                             "Close that program, or pick a free number and run this command again (PowerShell: "
                              "$env:NEXUS_DEMO_PORT = '5440'). Use the same number for start, verify and stop."
                              ) from None
         raise SystemExit("The database could not start. The Docker message above says why. Is Docker Desktop fully "
-                         "started? Then run setup again.") from None
+                         "started? Then run this command again.") from None
+
+
+def ensure_database() -> None:
+    """Docker must be up. Starts the demo database if it is stopped, for example after a restart of the computer."""
+    need_docker()
+    start_database()
 
 
 def setup() -> None:
@@ -216,7 +217,7 @@ def make_signing_key() -> None:
 
 def start() -> None:
     need_setup()
-    need_database()
+    ensure_database()
     if port_in_use(WEB_PORT):
         raise SystemExit(f"Port {WEB_PORT} is already in use. Most likely the demo is still running in another "
                          "window: stop it there with Ctrl+C. Otherwise another program uses that port.")
@@ -229,7 +230,7 @@ def start() -> None:
 
 def verify() -> None:
     need_setup()
-    need_database()
+    ensure_database()
     run(sys.executable, str(ROOT / "tools" / "verify_audit_chain.py"))
     run(sys.executable, str(ROOT / "tools" / "write_audit_anchor.py"))
     run(sys.executable, str(ROOT / "tools" / "verify_audit_anchors.py"), "--anchors",
@@ -240,7 +241,7 @@ def passwords() -> None:
     """New passwords for the demo accounts only (the .test addresses). It uses the normal password reset, so the change
     is audited and the account is signed out everywhere."""
     need_setup()
-    need_database()
+    ensure_database()
     from nexus_api.identity.sessions import SessionService
     from seed_demo import ACCOUNTS, DEFAULT_DOMAIN
     service = SessionService()

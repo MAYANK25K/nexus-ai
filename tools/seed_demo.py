@@ -18,6 +18,8 @@ import secrets
 import sys
 from pathlib import Path
 
+import psycopg
+
 ROOT = Path(__file__).resolve().parent.parent
 sys.path[:0] = [str(ROOT), str(ROOT / "apps" / "api"), str(ROOT / "tools")]
 
@@ -88,11 +90,21 @@ def main(argv=None) -> int:
         parser.add_argument(f"--{local}-password", default=None, help="else a random one is generated and printed")
     args = parser.parse_args(argv)
     load_env()
+    needed = ("NEXUS_AUTH_PASSWORD", "NEXUS_APP_PASSWORD", "NEXUS_AUDIT_KEY")
+    missing = [name for name in needed if not os.environ.get(name)]
+    if missing:
+        print(f"Settings missing in .env: {', '.join(missing)}. Run  python tools/demo.py setup  first.",
+              file=sys.stderr)
+        return 2
     given = {local: getattr(args, f"{local}_password") for local, _ in ACCOUNTS}
     try:
         out = seed(args.tenant_name, args.email_domain, {k: v for k, v in given.items() if v})
     except (IdentityError, WeakPassword, KnowledgeError) as exc:
         print(f"seed refused: {getattr(exc, 'code', None) or exc}", file=sys.stderr)
+        return 2
+    except psycopg.OperationalError:
+        print("Cannot reach the database. Is Docker Desktop running and the database started? "
+              "Run  python tools/demo.py setup", file=sys.stderr)
         return 2
     print(f"tenant_id={out['tenant_id']}")
     for local, acc in out["accounts"].items():
