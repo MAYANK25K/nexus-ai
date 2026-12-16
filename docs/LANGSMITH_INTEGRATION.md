@@ -1,12 +1,12 @@
 # LangSmith Integration
 
-Status: Phase 1 Step 6 done: the spike results are recorded at the end, and the controls in layers 1 to 7 are implemented in `apps/api/nexus_api/observability/langsmith/` and tested against a fake endpoint. The real LangSmith service has not been contacted. Since the MVP release the supervisor run is traced when explicitly switched on (decision D-37; how to: README.md).
+Status: built and tested against a fake endpoint. The controls in layers 1 to 7 live in `apps/api/nexus_api/observability/langsmith/`, and the spike results are at the end. The real LangSmith service has not been contacted. The supervisor run is traced only when someone switches it on (decision D-37; how to: README.md).
 
 ## Role
 LangSmith is the AI debugging and evaluation workspace for the engineering team. OpenTelemetry stays for system telemetry. PostgreSQL stays the business audit log. Tenants never get LangSmith access.
 
 ## Module
-`apps/api/nexus/observability/langsmith/`
+`apps/api/nexus_api/observability/langsmith/`
 | File | Duty |
 |---|---|
 | config.py | Typed settings per environment |
@@ -14,8 +14,9 @@ LangSmith is the AI debugging and evaluation workspace for the engineering team.
 | projection.py | Builds the allowlisted view of inputs, outputs, errors and metadata |
 | client.py | One configured Client; no other code creates one |
 | metadata.py | Metadata schema and tenant pseudonym |
-| feedback.py | Annotation and feedback |
-| retention.py | Deletion requests and later verification |
+| runtime.py | Reads NEXUS_LANGSMITH_POLICY and the other settings and gives the supervisor a tracer (D-37) |
+
+The first draft also planned `feedback.py` (annotation) and `retention.py` (deletion requests). They are not built: nothing is annotated, and a deletion request has to be made by hand in LangSmith.
 
 ## Privacy architecture
 Layers, applied in order:
@@ -40,10 +41,12 @@ Documented limits that shape this: the SDK anonymizer takes precedence over hide
 
 Opt-out takes effect on the next run and triggers a deletion request for that tenant's pseudonym.
 
+Built so far: one setting for the whole process (`NEXUS_LANGSMITH_POLICY`, default `off`), not one per tenant, and no automatic deletion request (D-37).
+
 ## Environments
 | Environment | Tracing | Data | Sampling start |
 |---|---|---|---|
-| Local | Off unless a developer enables it | Synthetic only | 1.0 |
+| Local | Off. The gate refuses `local`; to try tracing, use `NEXUS_ENV=staging` with made-up data | Synthetic only | 1.0 |
 | Test and CI | Off; fake endpoint | Synthetic | none |
 | Staging | On, redacted_content | Synthetic | 1.0 |
 | Production | Off | Per tenant policy | 0.1 once enabled |
@@ -68,7 +71,7 @@ Named engineers only, least privilege, MFA on the LangSmith account, keys held i
 Git is the source of truth. A release step publishes prompts to LangSmith and records the commit hash as prompt_version. Running services never pull prompts, which removes a remote change path and the risk of deserializing an untrusted manifest.
 
 ## Verify in Phase 1
-Hook coverage for errors and attachments; tracing_context behaviour with LangGraph streaming and Celery threads; sampling behaviour with automatic tracing; pinned SDK version.
+Hook coverage for errors and attachments; tracing_context behaviour with LangGraph streaming and Celery threads; sampling behaviour with automatic tracing; pinned SDK version. The spike answered the first and last of these (see the results below). Celery is not used.
 
 ## Sources
 - https://docs.langchain.com/langsmith/mask-inputs-outputs
@@ -89,7 +92,7 @@ Still to prove against the pinned SDK in the Phase 1 spike: hook and anonymizer 
 
 ## Spike results (Phase 1, Step 6, langsmith 0.16.8, fake endpoint)
 
-What the tests proved (`tests/test_langsmith_privacy.py`, LS-01 to LS-04, 14 tests; each searches the bytes that left the application):
+What the tests proved (`tests/test_langsmith_privacy.py`, LS-01 to LS-04, 16 tests today; each searches the bytes that left the application):
 
 | Question | Result |
 | --- | --- |

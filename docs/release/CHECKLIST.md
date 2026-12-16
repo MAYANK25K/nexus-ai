@@ -10,7 +10,7 @@ approved for real customers or real data: every line below that is not done bloc
 | Restore test passed (OPS-02) with timings recorded | [restore-log.md](../ops/restore-log.md), row of 2026-12-16 (throwaway drill key). The drill's department check was wrong and is fixed in this release | [x] |
 | Secret rotation drill for this release's secret (OPS-03) | Not done | [ ] |
 | ZAP baseline, ZAP API scan and Schemathesis reports reviewed | Not done: dynamic scans are deferred by MVP_SCOPE.md | [ ] |
-| SBOM produced | [sbom-v1.0.0-mvp.cdx.json](sbom-v1.0.0-mvp.cdx.json) (CycloneDX, the locked Python packages); pip-audit found no known vulnerability | [x] |
+| SBOM produced | [sbom-v1.0.0-mvp.cdx.json](sbom-v1.0.0-mvp.cdx.json) (CycloneDX, 54 Python packages as installed from requirements.lock; one lock entry that exists only for browser-based Python is not in it); pip-audit found no known vulnerability | [x] |
 | Risk register reviewed; no expired or unowned entry | Not done: needs the owner | [ ] |
 | Open security alerts reviewed | No open `security-alert` issue on 16 Dec 2026. GitHub Dependabot alerts are switched off for the repository | [x] |
 | Documents match the code; PROJECT_STATUS.md updated | README and PROJECT_STATUS.md in the release pull request | [x] |

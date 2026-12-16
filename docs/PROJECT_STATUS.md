@@ -1,13 +1,13 @@
 # PROJECT_STATUS
 
-Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). After the MVP: the React portals (Phase 6).
+Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). The React portals came after the `v1.0.0-mvp` tag (PRs #44 and #45) and are on `main`.
 
 A control is "implemented" only if this page links to the pull request whose CI run passed for it. Repo: https://github.com/MAYANK25K/nexus-ai
 
 ## What is implemented (Phase 1)
 | Control | Tests | Evidence |
 |---|---|---|
-| Foundation: Postgres + pgvector in Docker (image pinned by digest), hash-locked Python dependencies | supply chain checks | Step 1 (initial commits on main) |
+| Foundation: Postgres + pgvector in Docker (image pinned by digest), hash-locked Python dependencies | supply chain checks | https://github.com/MAYANK25K/nexus-ai/pull/1 |
 | CI: tests, TRACE-01, bandit, semgrep, pip-audit, trivy, gitleaks, all actions pinned by SHA | CI workflow checks | https://github.com/MAYANK25K/nexus-ai/pull/2 |
 | Roles and forced row-level security (nexus_owner, nexus_app, nexus_auth) | RLS-01 to RLS-10 | https://github.com/MAYANK25K/nexus-ai/pull/4 |
 | Checkpoint gateway: encrypted state, UUID/code-only state, separate role | CKPT-01 to CKPT-08 | https://github.com/MAYANK25K/nexus-ai/pull/5 |
@@ -65,12 +65,14 @@ A control is "implemented" only if this page links to the pull request whose CI 
 - Real alert delivery is untested until a GitHub token and SMTP settings are supplied.
 - Required code-owner review is a repository setting, not yet turned on; with one developer it cannot be a second reviewer.
 - Backup contact person is not named (see docs/OWNERS.md).
+- Planned tests that no test is named after yet: WEB-04, NET-01, OPS-03, AUD-11, AUD-13, LIM-01, LIM-02, LEAK-01, AI-02, AI-04, AI-05, AI-07, AI-08, AI-09 (the CI-* entries are CI jobs, not test files). AUD-14 is covered only for the trust list. Some of these may be covered under another test id; none has been proven under its own.
 
 ## Known weaknesses
 - The rate limit is a fixed 5 failures per 15 minutes with no increasing delay, and a burst of parallel requests can get a few attempts past it. The client IP is the TCP peer; proxy headers are not trusted yet (Phase 9).
 - A user who never enrolled TOTP can enroll it with only a password session; for a newly promoted user a stolen password is then enough. Decide a stronger enrollment rule before real users.
 - meteorjson 3.13.0 (via LangChain) has two open advisories of its own and maintenance ends 31 May 2027 (D-22).
 - The permission catalog is Python code, not the `permissions` table described in SECURITY_ARCHITECTURE.md.
+- Passwords use the Argon2id defaults of the argon2-cffi library. The cost was not measured on the target machine (D-11 is open).
 - Backup encryption uses RSA-OAEP + AES-GCM (pycryptodome) instead of the `age` tool proposed in the docs.
 
 ## Open items
@@ -92,3 +94,4 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 16 Dec 2026: React portals for the five roles, after the design in design/portals (D-20, D-38).
 - 16 Dec 2026: the portals redesigned after the owner's trial: one layout for all roles and a line that shows who has the problem now (D-20).
 - 16 Dec 2026: complete guide (GUIDE.md), lessons (WHAT_WE_LEARNED.md) and a new README with screenshots.
+- 16 Dec 2026: last read before the public release: settings example, CI pins and the documents checked against the code.

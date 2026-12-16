@@ -39,6 +39,11 @@ Every test the build plan starts in 2b passes in CI: SLICE-01 to 03, APR-01, 02,
 - Built: insert-only grants and triggers; per-tenant SHA-256 chain plus HMAC chain with the key outside the database; serialised append; verifier with SEV1 alert (AUD-01 to 06, 09, 10); hourly anchors outside the database, with failure audited, alerted and pausing high and critical execution after 6 hours (AUD-12).
 - Open: anchors are local and unsigned and are not yet compared with the database (AUD-07, D-13, Phase 7); AUD-08, 11, 13, 14 (Phase 7).
 
+## What changed after this review
+- Anchors are now signed with Ed25519 and an auditor can compare every chain with them, also on a restored backup (PR #38, AUD-07 and AUD-08). What stays open is the independent storage place (D-13): the anchor folder is still on the same computer.
+- The real supervisor with strict reply formats, one run budget and an evidence check replaced the fixed fake model (PR #40, AI-01, 03, 06, 10 to 13). AI-11 and AI-12 are covered there; the rest of the AI tests are still open.
+- Also added later: tool limits and run budgets (PR #35), the knowledge API (PR #36), the plain screens (PR #39), structured logs (PR #42) and the React portals (PRs #44 and #45). PROJECT_STATUS.md has the list with links.
+
 ## What the review changed
 - Found during merging: setup failed on a database made before Phase 3 because pgvector already lived in schema public. Fixed in PR #29 with a test.
 - Found during review: the demo stopped at EXECUTING because the worker could not reach the in-memory simulated service. Fixed in PR #33 with an end-to-end test.

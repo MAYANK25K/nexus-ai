@@ -1,6 +1,6 @@
 # Phase 0 Review Checklist
 
-Date: 6 Dec 2026. Nothing below is implemented. "Documented" means written and cross-checked for consistency, not built.
+Date: 6 Dec 2026. This is the sign-off list from before any code was written, kept as a record. "Nothing below is implemented" was true that day; what is built now, with proof, is in PROJECT_STATUS.md. "Documented" means written and cross-checked for consistency, not built.
 
 ## A. Your seven refinements
 | # | Request | Where it is answered | State |
@@ -69,15 +69,15 @@ Phase 1 builds foundations only. Every step is explained first, in plain languag
 Entry: section D complete.
 
 Exit, security criteria:
-- [ ] Lock files with hashes, pins from section B re-checked
-- [ ] CI runs Semgrep, Bandit, pip-audit, JavaScript audit, Gitleaks, Trivy and TRACE-01
+- [x] Lock files with hashes, pins from section B re-checked (three pins moved later for D-22)
+- [x] CI runs Semgrep, Bandit, pip-audit, JavaScript audit, Gitleaks, Trivy and TRACE-01 (.github/workflows/ci.yml)
 - [x] CKPT spike done on real PostgreSQL; D-01 outcome recorded (gateway design proven; fallback not needed)
 - [x] Queue benchmark done (QUEUE-01 to 04); D-18 outcome recorded (PostgreSQL queue; Redis and Celery not needed)
 - [x] LangSmith spike answers the section C.1 questions (hooks, errors, attachments, streaming); anonymizer and deletion job remain open
-- [ ] Backup, encrypted dump and restore test run on the development stack (OPS-01, OPS-02, OPS-06, OPS-07)
-- [ ] Alert channel exists and OPS-05 passes
-- [ ] CODEOWNERS and `docs/OWNERS.md` exist (OPS-04)
-- [ ] PROJECT_STATUS.md updated with links to the passing runs; only then may a control be called implemented
+- [x] Backup, encrypted dump and restore test run on the development stack (OPS-01, OPS-02, OPS-06, OPS-07; rows in docs/ops/restore-log.md)
+- [x] Alert channel exists and OPS-05 passes (tested against fake servers; real delivery is untested, see PROJECT_STATUS.md)
+- [x] CODEOWNERS and `docs/OWNERS.md` exist (OPS-04)
+- [x] PROJECT_STATUS.md updated with links to the passing runs; only then may a control be called implemented
 
 ## F. Changes since revision 3
 Revision 4 added decisions D-15 to D-20 and tests AUD-11 to 13, QUEUE-01 to 04, SLICE-01 to 03 and AI-13. It reported 114 tests and a BUILD_PLAN.md; the traceability script counts 108 and the file was not in the delivered archive.

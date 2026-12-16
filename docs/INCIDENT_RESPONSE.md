@@ -15,6 +15,8 @@ Detect, record, contain, preserve evidence, assess scope from audit records, era
 ## Switches that must exist
 Disable a tenant; revoke all sessions; disable a tool or agent version; pause the executor; stop all tracing; rotate each secret; suspend one user's privileged permissions; cancel a pending MFA reset; freeze audit export.
 
+Built today: revoking all sessions of one user, a `disabled` status for a user and a `suspended` status for a tenant (set directly in the database, there is no screen), cancelling a pending MFA reset, the automatic pause of high and critical executions when anchoring fails, and stopping tracing by setting NEXUS_LANGSMITH_POLICY=off and restarting. The other switches are not built yet.
+
 ## Playbooks
 | Event | Contain | Recover |
 |---|---|---|

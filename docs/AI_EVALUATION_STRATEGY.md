@@ -6,7 +6,7 @@ Status: design document from Phase 0 (revision 5). What is built today, with pro
 Deterministic checks decide security. Model judges only add a quality signal. No result is reported unless it was run.
 
 ## Datasets
-Source of truth is versioned files in `ai/evals/datasets/`, synthetic in V1. They are synced to LangSmith for experiments. CI also runs fully offline, so the pipeline does not depend on an external service.
+Source of truth is versioned files in `ai/evals/datasets/` (the folder does not exist yet; the only dataset so far is the retrieval baseline in `docs/release/`), synthetic in V1. They are synced to LangSmith for experiments. CI also runs fully offline, so the pipeline does not depend on an external service.
 
 | Dataset | Covers |
 |---|---|
