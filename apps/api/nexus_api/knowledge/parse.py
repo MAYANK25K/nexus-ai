@@ -7,6 +7,7 @@ much, the upload simply failed and the file stays in quarantine.
 This limits the damage, but it is not a real sandbox: the worker runs under the same user account as the server. Use
 only the standard library here. The worker cannot import our own modules, because `python -I` ignores PYTHONPATH.
 """
+import os
 import re
 import subprocess
 import sys
@@ -33,11 +34,13 @@ def parse_file(path, media_type: str, *, timeout: float = DEFAULT_TIMEOUT, comma
     """Read one quarantined file in a separate process. Tests pass `command` to start a program that hangs or crashes
     instead of the real worker."""
     prefix = list(command) if command else [sys.executable, "-I", __file__]
+    # The worker handles hostile files and needs no password, so it does not get our settings.
+    env = {name: value for name, value in os.environ.items() if not name.upper().startswith(("NEXUS_", "POSTGRES_"))}
     # The output goes to a file, not a pipe: a full pipe would block the worker and look like a hang.
     with tempfile.TemporaryFile() as out:
         try:
             proc = subprocess.Popen(prefix + [media_type, str(path)], stdin=subprocess.DEVNULL, stdout=out,
-                                    stderr=subprocess.DEVNULL, shell=False)
+                                    stderr=subprocess.DEVNULL, shell=False, env=env)
         except OSError:
             return ParseResult(False, "PARSE_CRASH")
         try:

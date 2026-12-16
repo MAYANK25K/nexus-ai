@@ -274,10 +274,18 @@ def test_file02_exit_zero_with_invalid_utf8_is_a_failure(tmp_path):
     assert parse_file(stored(tmp_path, b"x"), "text/plain", command=[sys.executable, "-I", "-c", prog]).code == "PARSE_CRASH"
 
 
-def test_file02_worker_runs_isolated():
-    prog = "import sys; sys.stdout.write(str(sys.flags.isolated))"
-    result = parse_file(__file__, "text/plain", command=[sys.executable, "-I", "-c", prog])
-    assert result.ok and result.text == "1"
+def test_file02_worker_runs_isolated(tmp_path, monkeypatch):
+    (tmp_path / "zipfile.py").write_text("raise SystemExit(0)")  # would replace the real module if PYTHONPATH counted
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    assert parse_file(stored(tmp_path, docx()), DOCX_MEDIA).text == "hello"
+
+
+def test_file02_worker_gets_no_passwords_or_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEXUS_AUDIT_KEY", "not-for-the-parser")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "not-for-the-parser")
+    prog = "import os; print(*(n for n in os.environ if n.upper().startswith(('NEXUS_', 'POSTGRES_'))), len(os.environ) > 0)"
+    result = parse_file(stored(tmp_path, b"x"), "text/plain", command=[sys.executable, "-I", "-c", prog])
+    assert result.ok and result.text.strip() == "True"
 
 
 @pytest.mark.parametrize("xml, code", [
