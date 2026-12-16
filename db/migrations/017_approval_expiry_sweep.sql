@@ -1,6 +1,5 @@
--- Scheduler (decision D-30): the approval expiry sweeper has to find PENDING approvals of every tenant. Runs as nexus_owner.
--- The listing role (nexus_job_claim, the same role the reconciler uses to list executions) may read four columns of
--- approval_requests: no action, no hash, no user ids. Every change is made as nexus_app under the row's own tenant.
+-- The scheduler closes requests that nobody answered, in every tenant. To find them, nexus_job_claim may read four
+-- columns. It does not see what was asked or who asked. Closing a request is done as nexus_app, inside its tenant.
 DROP POLICY IF EXISTS claim_read ON app.approval_requests;
 CREATE POLICY claim_read ON app.approval_requests FOR SELECT TO nexus_job_claim USING (true);
 REVOKE ALL ON app.approval_requests FROM nexus_job_claim;

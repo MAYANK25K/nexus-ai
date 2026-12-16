@@ -1,24 +1,9 @@
-"""The execution worker and the reconciler (Phase 2b; APR-04, APR-09, APR-10, RLS-WORKER; decision D-27).
+"""The worker runs approved actions. The reconciler cleans up when nobody knows how one ended.
 
-For one execution.run job the worker, in this order:
-1. reads the payload (ids only) with the tenant taken from the job's own record, and re-checks that this tenant owns
-   the execution, that the execution belongs to the approval named in the payload and to this job. Any mismatch:
-   EXECUTION_JOB_REJECTED in the job tenant's chain, the job is dead-lettered, nothing runs (RLS-WORKER);
-2. an execution that is no longer QUEUED was delivered twice: it is never run again. RUNNING with an expired lease
-   means the previous worker died after it may have dispatched: the execution becomes UNKNOWN (APR-09);
-3. re-checks the approval (assert_dispatchable: APPROVED, consumed, unexpired, stored action still hashes to the
-   stored hash). A refusal makes the execution FAILED with APPROVAL_<code>;
-4. HIGH and CRITICAL wait while high_risk_executions_paused() is True (D-16, D-25): EXECUTION_PAUSED is audited, the
-   execution stays QUEUED and the job is put back without counting the attempt;
-5. checks the action can be mapped (else FAILED), reads the real-state marker, then claims the execution with a
-   conditional UPDATE QUEUED -> RUNNING. Exactly one claim can win (APR-04); a trigger and attempts <= 1 back it up;
-6. dispatches with a timeout. A timeout or an error is UNKNOWN and is never retried (APR-10). Otherwise it verifies
-   the real state and records SUCCEEDED or FAILED. The job is then completed, whatever the outcome.
-
-The reconciler moves RUNNING executions whose lease expired to UNKNOWN, and resolves UNKNOWN by asking the real
-state (executor.reconcile): DONE -> SUCCEEDED, NOT_DONE or UNHEALTHY -> FAILED, cannot tell -> stays UNKNOWN for a
-person (EXECUTION_RECONCILE_INCONCLUSIVE). Every transition is audited in the tenant's chain.
-"""
+A queue can deliver the same job twice, and a worker can die at any line. So the worker writes "RUNNING" into the
+database before it touches anything outside. Only one worker can win that write. Whoever finds RUNNING later never
+starts the action again. It is marked UNKNOWN, and the reconciler looks at the real service to find out what happened.
+In short: at most once, and honest when unsure. See decision D-27 in docs/SECURITY_DECISIONS.md."""
 import logging
 import os
 import re
@@ -40,6 +25,7 @@ WORKER_ID = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 DEFAULT_LEASE_SECONDS = 180
 DEFAULT_PAUSE_RETRY_SECONDS = 300
 
+# These UPDATEs carry the state they expect in their WHERE. If another worker was faster, they match no row and we know.
 CLAIM = ("UPDATE executions SET status = 'RUNNING', attempts = attempts + 1, worker_id = %s, started_at = now(), "
          "lease_expires_at = now() + make_interval(secs => %s), observed_before = %s "
          "WHERE id = %s AND status = 'QUEUED' RETURNING attempts")
@@ -86,13 +72,12 @@ class ExecutionWorker(TenantStore):
         if not WORKER_ID.match(worker_id or ""):
             raise ValueError("worker_id must be 1 to 64 of A-Z a-z 0-9 _ . : -")
         if lease_seconds <= 2 * executor.timeout_seconds:
-            raise ValueError("lease_seconds must exceed dispatch plus verify timeouts")  # else a live run looks dead
+            raise ValueError("lease_seconds must exceed dispatch plus verify timeouts")  # or a live run looks dead
         self._queue, self._approvals, self._executor = queue, approvals, executor
         self.worker_id = worker_id
         self._lease = float(lease_seconds)
         self._pause_retry = float(pause_retry_seconds)
 
-    # ---- entry points ------------------------------------------------------------------------------------------
     def run_once(self) -> RunResult | None:
         job = self._queue.claim(self.worker_id, self._lease, kinds=[JOB_KIND])
         return self.process(job) if job else None
@@ -103,7 +88,8 @@ class ExecutionWorker(TenantStore):
         eid, aid = _payload_ids(self._queue.load_payload(job))
         if eid is None:
             return self._reject(job, None, "PAYLOAD_INVALID")
-        # 1. RLS-WORKER: the tenant comes from the job record; the execution must exist under it and match.
+        # The tenant comes from the job's own record, never from its payload. If the payload names an execution of
+        # another tenant, row security hides it and we find nothing.
         with self._tenant_tx(job.tenant_id) as c:
             row = c.execute(SELECT_EXECUTION, (eid,)).fetchone()
         e = Execution(*row) if row else None
@@ -113,33 +99,34 @@ class ExecutionWorker(TenantStore):
             return self._reject(job, eid, "APPROVAL_MISMATCH")
         if e.job_id != job.id:
             return self._reject(job, eid, "JOB_MISMATCH")
-        # 2. delivered again: never run twice
         if e.status != "QUEUED":
             return self._redelivered(job, e)
-        # 3. the approval, again, right before dispatch
+        # Ask about the approval once more, it may have expired in the queue. We run the action this call returns, so
+        # what was checked and what runs are the same thing.
         try:
             approval = self._approvals.assert_dispatchable(job.tenant_id, e.approval_id)
         except ApprovalError as exc:
             return self._fail_queued(job, e, "APPROVAL_" + str(exc))
         action = approval.action
-        # 4. anchor pause (fail closed)
+        # When the audit log can no longer be copied to a safe place, risky actions wait. If that takes
+        # longer than the approval is valid, they never run.
         if approval.risk in HIGH_RISKS and self._paused():
             with self._tenant_tx(job.tenant_id) as c:
                 self._audit(c, job.tenant_id, "EXECUTION_PAUSED", e.id, code="ANCHOR_PAUSED", risk=approval.risk)
             self._queue.defer(job, self.worker_id, self._pause_retry, "ANCHOR_PAUSED")
             return RunResult(job.id, e.id, "PAUSED", "ANCHOR_PAUSED")
-        # 5. map, observe, claim
         try:
             self._executor.check(action)
         except ActionUnsupported as exc:
             return self._fail_queued(job, e, exc.code)
         try:
             before = self._executor.observe(action)
-        except Exception:  # nothing was dispatched: safe to retry later (bounded by the job's max_attempts)
+        except Exception:  # nothing has been started yet, so trying again is safe
             with self._tenant_tx(job.tenant_id) as c:
                 self._audit(c, job.tenant_id, "EXECUTION_RETRY", e.id, code="OBSERVE_FAILED")
             self._queue.fail(job, self.worker_id, "OBSERVE_FAILED", retry_in_seconds=30)
             return RunResult(job.id, e.id, "RETRY", "OBSERVE_FAILED")
+        # The point of no return. From here the action counts as started, even if we crash on the next line.
         with self._tenant_tx(job.tenant_id) as c:
             won = c.execute(CLAIM, (self.worker_id, self._lease, before, e.id)).fetchone()
             if won:
@@ -150,11 +137,9 @@ class ExecutionWorker(TenantStore):
         if not won:
             self._queue.complete(job, self.worker_id)
             return RunResult(job.id, e.id, "DUPLICATE", "CLAIM_LOST")
-        # 6. dispatch once, verify, record
         status, code = self._dispatch_and_verify(action)
         return self._record(job, e, status, code)
 
-    # ---- steps ---------------------------------------------------------------------------------------------------
     def _paused(self) -> bool:
         with connect("nexus_app", self._password) as c:
             c.autocommit = True
@@ -164,7 +149,7 @@ class ExecutionWorker(TenantStore):
         try:
             result = self._executor.dispatch(action)
         except OutcomeUnknown as exc:
-            return "UNKNOWN", exc.code  # APR-10: no automatic retry
+            return "UNKNOWN", exc.code
         except Exception:
             return "UNKNOWN", "DISPATCH_ERROR"
         if not result.accepted:
@@ -180,9 +165,9 @@ class ExecutionWorker(TenantStore):
             done = c.execute(RECORD, (status, code, status, e.id, self.worker_id)).fetchone()
             if done:
                 self._audit(c, job.tenant_id, "EXECUTION_" + status, e.id, approval_id=e.approval_id, code=code)
-            else:  # our lease ran out and the execution was marked UNKNOWN meanwhile: the reconciler decides
+            else:  # we were too slow and somebody marked it UNKNOWN. The reconciler decides then
                 self._audit(c, job.tenant_id, "EXECUTION_RESULT_LATE", e.id, code=code, status=status)
-        self._queue.complete(job, self.worker_id)  # never re-queued, whatever the outcome
+        self._queue.complete(job, self.worker_id)  # the job is done even if the action failed
         return RunResult(job.id, e.id, status if done else "UNKNOWN", code)
 
     def _fail_queued(self, job: Job, e: Execution, code: str) -> RunResult:
@@ -194,9 +179,10 @@ class ExecutionWorker(TenantStore):
         return RunResult(job.id, e.id, "FAILED" if done else "DUPLICATE", code)
 
     def _redelivered(self, job: Job, e: Execution) -> RunResult:
+        """This job was delivered before. Whatever happened the first time, we do not run it again."""
         with self._tenant_tx(job.tenant_id) as c:
             expired = c.execute(EXPIRE_RUNNING, (e.id,)).fetchone() if e.status == "RUNNING" else None
-            if expired:  # APR-09: the previous worker may have dispatched; never run it again
+            if expired:  # the worker before us died, maybe after the call
                 self._audit(c, job.tenant_id, "EXECUTION_UNKNOWN", e.id, approval_id=e.approval_id,
                             code="LEASE_EXPIRED")
             else:
@@ -206,7 +192,8 @@ class ExecutionWorker(TenantStore):
                          "LEASE_EXPIRED" if expired else "STATUS_" + e.status)
 
     def _reject(self, job: Job, execution_id: uuid.UUID | None, code: str) -> RunResult:
-        """RLS-WORKER: audited in the JOB's tenant chain (never the other tenant's), dead-lettered, nothing runs."""
+        """The job does not fit its execution, so it is broken or forged. The audit event goes to the tenant that owns
+        the job. Nothing may appear in the log of the other tenant."""
         with self._tenant_tx(job.tenant_id) as c:
             self._audit(c, job.tenant_id, "EXECUTION_JOB_REJECTED", execution_id, code=code, job_id=job.id)
         self._queue.dead_letter(job, self.worker_id, code)
@@ -215,7 +202,8 @@ class ExecutionWorker(TenantStore):
 
 
 class Reconciler(TenantStore):
-    """Run periodically (and after a worker crash). Lists work with the claim role, changes it as nexus_app."""
+    """Settles executions that were left hanging. The scheduler runs it every 30 seconds. It never runs an action, it
+    only looks at the result."""
 
     def __init__(self, executor, *, app_password: str | None = None, claim_password: str | None = None,
                  audit_keys: audit.AuditKeys | None = None, grace_seconds: float = 60, batch: int = 100):
@@ -231,7 +219,7 @@ class Reconciler(TenantStore):
             return [(r[0], r[1]) for r in c.execute(sql, args).fetchall()]
 
     def sweep(self) -> list[uuid.UUID]:
-        """RUNNING executions whose lease expired become UNKNOWN (APR-09). Returns their ids."""
+        """A worker that died leaves RUNNING behind. Once its lease is over, that becomes UNKNOWN. Returns the ids."""
         moved = []
         for eid, tid in self._list(LIST_EXPIRED, (self._batch,)):
             with self._tenant_tx(tid) as c:
@@ -241,7 +229,9 @@ class Reconciler(TenantStore):
         return moved
 
     def reconcile(self) -> list[tuple[uuid.UUID, str]]:
-        """Resolve UNKNOWN executions older than the grace period. Returns (id, new status or UNKNOWN)."""
+        """Ask the real service how each UNKNOWN execution ended. Returns (id, status).
+
+        The grace period is there because a call that timed out can still finish a moment later."""
         results = []
         for eid, tid in self._list(LIST_UNKNOWN, (self._grace, self._batch)):
             with self._tenant_tx(tid) as c:
@@ -249,14 +239,14 @@ class Reconciler(TenantStore):
             if row is None or row[0] != "UNKNOWN":
                 continue
             try:
-                verdict = self._executor.reconcile(row[2], row[1])  # outside any transaction
+                verdict = self._executor.reconcile(row[2], row[1])  # slow, so no transaction is open here
             except Exception:
                 verdict = None
             status, code = {"DONE": ("SUCCEEDED", "RECONCILED_DONE"),
                             "NOT_DONE": ("FAILED", "RECONCILED_NOT_DONE"),
                             "UNHEALTHY": ("FAILED", "RECONCILED_UNHEALTHY")}.get(verdict, ("UNKNOWN", "INCONCLUSIVE"))
             with self._tenant_tx(tid) as c:
-                if status == "UNKNOWN":  # a person decides (D-09)
+                if status == "UNKNOWN":  # only a person can settle this one
                     self._audit(c, tid, "EXECUTION_RECONCILE_INCONCLUSIVE", eid, code=code)
                 elif c.execute(RESOLVE_UNKNOWN, (status, code, eid)).fetchone():
                     self._audit(c, tid, "EXECUTION_RECONCILED", eid, code=code, status=status)

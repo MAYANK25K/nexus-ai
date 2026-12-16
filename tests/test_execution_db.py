@@ -1,8 +1,7 @@
-"""Phase 2b execution against a real PostgreSQL: the transactional outbox, APR-04, APR-09, APR-10, RLS-WORKER, the
-anchor pause for HIGH and CRITICAL, and the database guards on app.executions.
+"""Running approved actions against a real PostgreSQL. Most tests here are about bad luck: two workers at once, a worker
+that dies after the call, a call that never answers, a job that points at another tenant. An action may never run twice.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
-"""
+Without a database these tests are skipped. CI sets REQUIRE_DB=1, then a missing database is an error."""
 import os
 import threading
 import time
@@ -23,7 +22,7 @@ from test_mfa_db import Person, admin_sql, env  # noqa: F401
 from test_execution import BrokenServer, SlowServer, restart
 
 
-# ---- fixtures ------------------------------------------------------------------------------------------------
+# Fixtures and small helpers
 @pytest.fixture
 def queue(env):  # noqa: F811
     admin_sql("TRUNCATE app.jobs")  # only this test's jobs can be claimed
@@ -37,7 +36,7 @@ def queue(env):  # noqa: F811
 
 @pytest.fixture(autouse=True)
 def anchor_healthy(env):  # noqa: F811
-    """A recent anchor, so HIGH actions are not paused by the age of the test database; restored afterwards."""
+    """Says that the audit log was copied a moment ago. On an older test database HIGH actions would wait otherwise."""
     with connect_admin() as a:
         saved = a.execute("SELECT last_success_at, first_failure_at, paused FROM app.audit_anchor_state").fetchone()
         a.execute("UPDATE app.audit_anchor_state SET last_success_at = now(), first_failure_at = NULL, paused = false")
@@ -102,7 +101,7 @@ def restarts(srv, act=None):
     return srv.restart_count(act["args"]["service"], act["environment"])
 
 
-# ---- outbox ----------------------------------------------------------------------------------------------------
+# Using the approval and queueing the job happen together
 def test_submit_consumes_and_queues_in_one_transaction(apr, exs, org, tenant, queue):  # noqa: F811
     a = approved(apr, org, restart())
     e = exs.submit(tenant, a.id, restart())
@@ -147,7 +146,7 @@ def test_no_execution_without_a_valid_approval(apr, exs, org, tenant, queue):  #
     assert admin_sql("SELECT count(*) FROM app.jobs").fetchone()[0] == 0
 
 
-# ---- the happy path ----------------------------------------------------------------------------------------------
+# When all goes well
 def test_worker_runs_verifies_and_audits_every_step(apr, exs, org, tenant, queue, server):  # noqa: F811
     a = approved(apr, org, restart())
     e = exs.submit(tenant, a.id, restart())
@@ -162,7 +161,7 @@ def test_worker_runs_verifies_and_audits_every_step(apr, exs, org, tenant, queue
     assert chain_ok(tenant)
 
 
-# ---- APR-04 ------------------------------------------------------------------------------------------------------
+# It runs once, even if two workers have it
 def test_apr04_two_workers_racing_on_one_execution_run_it_once(apr, exs, org, tenant, queue, server):  # noqa: F811
     a = approved(apr, org, restart())
     e = exs.submit(tenant, a.id, restart())
@@ -183,7 +182,7 @@ def test_apr04_two_workers_racing_on_one_execution_run_it_once(apr, exs, org, te
     def go(w):
         try:
             results.append(w.process(the_job).outcome)
-        except Exception as exc:  # a crash is not a clean loss
+        except Exception as exc:  # a crash is not the same as losing cleanly
             results.append(type(exc).__name__)
 
     threads = [threading.Thread(target=go, args=(w,)) for w in workers]
@@ -201,7 +200,7 @@ def test_apr04_a_redelivered_job_never_runs_again(apr, exs, org, tenant, queue, 
     e = exs.submit(tenant, a.id, restart())
     w = make_worker(queue, apr, server)
     w.run_once()
-    admin_sql("UPDATE app.jobs SET status = 'queued', attempts = 0 WHERE id = %s", e.job_id)  # at-least-once delivery
+    admin_sql("UPDATE app.jobs SET status = 'queued', attempts = 0 WHERE id = %s", e.job_id)  # delivered a second time
     r = make_worker(queue, apr, server, "w2").run_once()
     assert (r.outcome, r.code) == ("DUPLICATE", "STATUS_SUCCEEDED")
     assert restarts(server) == 1 and execution(e.id)[:2] == ("SUCCEEDED", 1)
@@ -226,7 +225,7 @@ def test_apr04_parallel_queue_workers_claim_each_job_once(apr, exs, org, tenant,
     assert all(execution(i)[:2] == ("SUCCEEDED", 1) for i in ids)
 
 
-# ---- APR-10 ------------------------------------------------------------------------------------------------------
+# No answer is not the same as a failure
 def test_apr10_timeout_is_unknown_and_never_retried(apr, exs, org, tenant, queue):  # noqa: F811
     slow = SlowServer(0.8)
     a = approved(apr, org, restart())
@@ -241,7 +240,7 @@ def test_apr10_timeout_is_unknown_and_never_retried(apr, exs, org, tenant, queue
     assert restarts(slow) == 1
     assert w.run_once() is None and restarts(slow) == 1
     assert ("EXECUTION_UNKNOWN", {"approval_id": str(a.id), "code": "TIMEOUT"}) in events(tenant, e.id)
-    # the reconciler looks at the real state: it happened and the service is healthy
+    # the reconciler finds out that it did happen and that the service is healthy
     assert (e.id, "SUCCEEDED") in reconciler(slow).reconcile()
     assert execution(e.id)[:3] == ("SUCCEEDED", 1, "RECONCILED_DONE")
     assert ("EXECUTION_RECONCILED", {"code": "RECONCILED_DONE", "status": "SUCCEEDED"}) in events(tenant, e.id)
@@ -256,12 +255,12 @@ def test_apr10_dispatch_error_is_unknown_and_reconciles_to_failed(apr, exs, org,
     assert (r.outcome, r.code) == ("UNKNOWN", "DISPATCH_ERROR")
     assert job(e.job_id)[0] == "succeeded" and restarts(broken) == 0
     rec = reconciler(broken, grace=3600)
-    assert e.id not in [x[0] for x in rec.reconcile()]  # still inside the grace period: left alone
+    assert e.id not in [x[0] for x in rec.reconcile()]  # too early, the call could still finish
     assert (e.id, "FAILED") in reconciler(broken).reconcile()
     assert execution(e.id)[:3] == ("FAILED", 1, "RECONCILED_NOT_DONE")
 
 
-# ---- APR-09 ------------------------------------------------------------------------------------------------------
+# The worker dies after the call
 def crash_after_dispatch(apr, exs, org, tenant, queue, srv, expire=True):  # noqa: F811
     a = approved(apr, org, restart())
     e = exs.submit(tenant, a.id, restart())
@@ -351,7 +350,7 @@ def test_late_result_after_lease_loss_does_not_overwrite(apr, exs, org, tenant, 
     assert ("EXECUTION_RESULT_LATE", {"code": "VERIFIED", "status": "SUCCEEDED"}) in events(tenant, e.id)
 
 
-# ---- RLS-WORKER --------------------------------------------------------------------------------------------------
+# Jobs that point at the wrong execution
 def test_rls_worker_rejects_a_job_whose_tenant_does_not_own_the_execution(svc, apr, exs, org, tenant, queue,  # noqa: F811
                                                                          server):
     a = approved(apr, org, restart())
@@ -372,8 +371,8 @@ def test_rls_worker_rejects_a_job_whose_tenant_does_not_own_the_execution(svc, a
         r = w.run_once()
         assert (r.job_id, r.outcome, r.code) == (job_id, "REJECTED", code)
         assert job(job_id)[0] == "dead" and job(job_id)[2] == code
-        assert queue.dead[-1].id == job_id                    # dead-letter alert path
-    # audited in the JOB's tenant chain; the victim's chain gets nothing from tenant B
+        assert queue.dead[-1].id == job_id                    # somebody is told
+    # the event is in the log of the tenant that owns the job, and the other tenant's log has no trace of it
     assert ("EXECUTION_JOB_REJECTED", {"code": "TENANT_MISMATCH", "job_id": str(job_ids[0])}) in events(other, e.id)
     assert not [x for x in events(tenant, e.id) if x[1].get("code") == "TENANT_MISMATCH"]
     for code, job_id in (("APPROVAL_MISMATCH", job_ids[1]), ("JOB_MISMATCH", job_ids[2])):
@@ -390,16 +389,16 @@ def test_rls_worker_cross_tenant_execution_row_is_refused_by_the_database(svc, a
     other = svc.create_tenant("Other")
     with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:
         c.execute("SELECT set_config('app.tenant_id', %s, false)", (str(other),))
-        with pytest.raises(psycopg.errors.ForeignKeyViolation):  # B cannot attach an execution to A's approval
+        with pytest.raises(psycopg.errors.ForeignKeyViolation):  # the other tenant cannot use this approval
             c.execute("INSERT INTO executions (id, tenant_id, approval_id, job_id) VALUES (%s, %s, %s, %s)",
                       (uuid.uuid4(), other, a.id, uuid.uuid4()))
         c.rollback()
-        with pytest.raises(psycopg.errors.InsufficientPrivilege):  # and cannot write rows for A at all (RLS)
+        with pytest.raises(psycopg.errors.InsufficientPrivilege):  # and cannot write rows for this tenant at all
             c.execute("INSERT INTO executions (id, tenant_id, approval_id, job_id) VALUES (%s, %s, %s, %s)",
                       (uuid.uuid4(), tenant, a.id, uuid.uuid4()))
 
 
-# ---- anchor pause (D-16, D-25) ---------------------------------------------------------------------------------
+# Risky actions wait while the audit log cannot be copied to a safe place
 def test_high_risk_waits_while_anchors_are_paused_low_risk_runs(apr, exs, org, tenant, queue, server):  # noqa: F811
     high = exs.submit(tenant, approved(apr, org, restart()).id, restart())
     low_act = restart("orders-db", "NONPROD", "LOW")
@@ -413,7 +412,7 @@ def test_high_risk_waits_while_anchors_are_paused_low_risk_runs(apr, exs, org, t
     assert execution(high.id)[:2] == ("QUEUED", 0) and restarts(server) == 0
     assert job(high.job_id) == ("queued", 0, "ANCHOR_PAUSED")  # put back, attempt not counted
     assert ("EXECUTION_PAUSED", {"code": "ANCHOR_PAUSED", "risk": "HIGH"}) in events(tenant, high.id)
-    # the age of the last success alone also pauses (a writer that silently stopped)
+    # an old copy is enough to pause, because a copy job that died reports no error
     admin_sql("UPDATE app.audit_anchor_state SET paused = false, last_success_at = now() - interval '7 hours'")
     release(high.job_id)
     assert w.run_once().outcome == "PAUSED" and restarts(server) == 0
@@ -422,7 +421,7 @@ def test_high_risk_waits_while_anchors_are_paused_low_risk_runs(apr, exs, org, t
     assert w.run_once().outcome == "SUCCEEDED" and restarts(server) == 1
 
 
-# ---- re-checks right before dispatch -------------------------------------------------------------------------
+# The last checks before the action starts
 def test_approval_rewritten_after_submit_is_not_executed(apr, exs, org, tenant, queue, server):  # noqa: F811
     a = approved(apr, org, restart())
     e = exs.submit(tenant, a.id, restart())
@@ -461,7 +460,7 @@ def test_observe_failure_retries_without_dispatch(apr, exs, org, tenant, queue, 
     assert execution(e.id)[:2] == ("QUEUED", 0) and job(e.job_id)[0] == "queued" and restarts(server) == 0
 
 
-# ---- database guards -----------------------------------------------------------------------------------------
+# What the database refuses on its own
 def test_status_guard_holds_even_for_the_owner(apr, exs, org, tenant, queue, server):  # noqa: F811
     e = exs.submit(tenant, approved(apr, org, restart()).id, restart())
     make_worker(queue, apr, server).run_once()
@@ -471,7 +470,7 @@ def test_status_guard_holds_even_for_the_owner(apr, exs, org, tenant, queue, ser
                 "UPDATE app.executions SET tenant_id = gen_random_uuid() WHERE id = %s"):
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             admin_sql(sql, e.id)
-    with pytest.raises(psycopg.errors.CheckViolation):  # dispatched at most once, even with triggers off
+    with pytest.raises(psycopg.errors.CheckViolation):  # started at most once, even without the triggers
         owner_sql("UPDATE app.executions SET attempts = 2 WHERE id = %s", e.id)
     with pytest.raises(psycopg.errors.UniqueViolation):  # one execution per approval
         owner_sql("INSERT INTO app.executions (id, tenant_id, approval_id, job_id) "

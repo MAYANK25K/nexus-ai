@@ -1,4 +1,4 @@
--- Step 5: the job queue lives in PostgreSQL (decision D-18). Runs as nexus_owner.
+-- The job queue. How a job moves through it is explained in apps/api/nexus_api/job_queue.py.
 CREATE TABLE IF NOT EXISTS app.jobs (
     id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id        uuid NOT NULL,
@@ -21,15 +21,15 @@ CREATE INDEX IF NOT EXISTS jobs_running_idx ON app.jobs (lease_expires_at) WHERE
 ALTER TABLE app.jobs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.jobs FORCE ROW LEVEL SECURITY;
 
--- The normal runtime role: tenant rows only, exactly like documents.
+-- The application sees the jobs of one tenant, the one it has set for this transaction.
 DROP POLICY IF EXISTS tenant_isolation ON app.jobs;
 CREATE POLICY tenant_isolation ON app.jobs TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 GRANT SELECT, INSERT, UPDATE ON app.jobs TO nexus_app;
 
--- The claim role must see jobs of ALL tenants (it does not know the tenant yet) but never the payload.
--- Row security lets it through; COLUMN privileges hide the payload and the idempotency key.
+-- The claim role has to look at the jobs of every tenant, because it learns the tenant from the job it finds. So row
+-- security lets it through, and the column list below keeps the payload and the idempotency key hidden from it.
 DROP POLICY IF EXISTS claim_all ON app.jobs;
 CREATE POLICY claim_all ON app.jobs TO nexus_job_claim USING (true) WITH CHECK (true);
 REVOKE ALL ON app.jobs FROM nexus_job_claim;

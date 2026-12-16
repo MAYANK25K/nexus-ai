@@ -1,4 +1,4 @@
-"""Phase 2b approvals: the canonical action and its hash (APR-01, APR-11 building blocks). No database needed."""
+"""The fingerprint of an action, and which actions are refused before anybody is asked. No database needed."""
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -44,7 +44,7 @@ def test_hash_binds_tenant_approval_id_and_expiry():
     {"args": {"service": "web", "grace_seconds": 31, "force": False}},
     {"args": {"service": "web", "grace_seconds": 30, "force": True}},
     {"args": {"service": "web", "grace_seconds": 30, "force": False, "extra": None}},
-    {"args": {"service": "web", "grace_seconds": "30", "force": False}},  # a type change is a change
+    {"args": {"service": "web", "grace_seconds": "30", "force": False}},  # text instead of a number
     {"tool_version": "1.2.0"},
 ])
 def test_apr01_apr11_any_change_to_the_action_changes_the_hash(change):
@@ -58,7 +58,7 @@ def test_apr01_apr11_any_change_to_the_action_changes_the_hash(change):
     act(environment="STAGING"), act(risk="SEVERE"),
     act(tool="Service Restart"), act(tool=""), act(tool_version="1 2"),
     act(target_id=""), act(target_id="a b"), act(target_id=42),
-    act(args=[1, 2]), act(args={"ratio": 0.5}),                # floats have no single canonical form here
+    act(args=[1, 2]), act(args={"ratio": 0.5}),                # a float can be written in several ways
     act(args={"bad key": 1}), act(args={"s": "nul\x00byte"}), act(args={"b": b"bytes"}),
     act(args={"x": "y" * 20000}),                              # too large
     act(args={"a": [[[[[[[[[1]]]]]]]]]}),                      # too deep

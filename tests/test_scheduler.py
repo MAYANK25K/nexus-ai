@@ -1,5 +1,4 @@
-"""Scheduler unit tests (D-30): order, isolation of failures, intervals, jitter, shutdown, --once. No database, no
-waiting: the clock and the sleep are fakes."""
+"""The loop of the scheduler, with a fake clock and a fake sleep, so nothing here waits and no database is needed."""
 import pytest
 
 from nexus_api import scheduler as sch
@@ -45,7 +44,7 @@ def test_a_failing_job_does_not_stop_the_others_or_the_loop():
     out = s.tick()
     assert log == ["a", "b", "c"]
     assert [(o.name, o.ok) for o in out] == [("a", True), ("b", False), ("c", True)]
-    # later rounds still run everything (the loop does not stop)
+    # and the next rounds still run everything
     s2, ft = make([recorder(log, "x", ValueError("boom")), recorder(log, "y")])
     log.clear()
     for _ in range(3):
@@ -111,7 +110,7 @@ def test_each_job_runs_on_its_own_interval():
         s.tick()
         ft.t += 10
     assert log.count("f") == 25 or log.count("f") >= 23
-    assert log.count("s") == 3  # at 0, ~100 and ~200 (+/- jitter, here none: rng is 0.5)
+    assert log.count("s") == 3  # after 0, 100 and 200 seconds. rng is 0.5, which means no jitter
 
 
 def test_not_due_means_not_run():
@@ -151,13 +150,13 @@ def test_stop_during_a_job_finishes_that_job_and_ends_the_loop():
     s, ft = make([])
     s.jobs = [Job("a", lambda: (log.append("a"), s.stop()), 10), Job("b", lambda: log.append("b"), 10)]
     s.run_forever()
-    assert log == ["a", "b"] and ft.slept == []  # the tick finishes, then no more sleeping or running
+    assert log == ["a", "b"] and ft.slept == []  # the round is finished, then it stops without sleeping
 
 
 def test_once_runs_every_job_exactly_once_even_if_not_due_and_reports_failures():
     log = []
     jobs = [recorder(log, "a"), recorder(log, "b", RuntimeError("x")), recorder(log, "c")]
-    jobs[0].next_due = 10 ** 9  # not due: --once ignores intervals
+    jobs[0].next_due = 10 ** 9  # not due for a long time, --once does not care
     s, ft = make(jobs)
     out = s.run_once()
     assert log == ["a", "b", "c"] and [o.ok for o in out] == [True, False, True] and ft.slept == []

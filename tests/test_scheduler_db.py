@@ -1,7 +1,6 @@
-"""Scheduler against a real PostgreSQL (D-30): --once does all five duties; the approval expiry sweeper.
+"""The scheduler with its real jobs against a real PostgreSQL, and the job that closes requests nobody answered.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
-"""
+Without a database these tests are skipped. CI sets REQUIRE_DB=1, then a missing database is an error."""
 import os
 
 import psycopg
@@ -36,7 +35,7 @@ def age(aid):
               "expires_at = expires_at - interval '2 hours' WHERE id = %s", aid)
 
 
-# ---- the sweeper ---------------------------------------------------------------------------------------------
+# Closing old requests
 def test_sweeper_expires_only_old_pending_and_audits_each(apr, org, tenant):  # noqa: F811
     old = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))
     fresh = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))
@@ -44,7 +43,7 @@ def test_sweeper_expires_only_old_pending_and_audits_each(apr, org, tenant):  # 
     assert apr.expire_pending() >= 1
     assert status_of(old.id) == "EXPIRED" and status_of(fresh.id) == "PENDING"
     assert audit_actions(tenant, old.id)[-1] == "APPROVAL_EXPIRED" and "APPROVAL_EXPIRED" not in audit_actions(tenant, fresh.id)
-    assert apr.expire_pending() == 0  # nothing left to do; no second audit event
+    assert apr.expire_pending() == 0  # nothing left to do, so no second audit event
     assert audit_actions(tenant, old.id).count("APPROVAL_EXPIRED") == 1
     assert chain_ok(tenant)
 
@@ -62,7 +61,7 @@ def test_sweeper_never_touches_decided_or_consumed_approvals(apr, org, tenant): 
 
 
 def test_sweeper_status_guard_is_in_the_sql_when_the_row_changes_meanwhile(apr, org, tenant, monkeypatch):  # noqa: F811
-    """The approval is decided between the listing and the update: the update must match nothing."""
+    """Somebody decides after the sweeper made its list and before it makes the change. The decision has to stay."""
     from nexus_api.approvals import service as module
     a = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))
     age(a.id)
@@ -98,7 +97,7 @@ def test_listing_role_sees_no_action_hash_or_user_columns(env):  # noqa: F811
             c.execute("UPDATE approval_requests SET status = 'EXPIRED'")
 
 
-# ---- --once through the real jobs ------------------------------------------------------------------------------
+# All real jobs, one time
 def test_once_does_all_five_duties(svc, clock, apr, exs, org, tenant, queue, server, tmp_path, monkeypatch):  # noqa: F811
     from test_mfa_reset_db import Person
     admins = (Person(svc, tenant, "ORG_ADMIN").enroll(clock), Person(svc, tenant, "ORG_ADMIN").enroll(clock))
@@ -129,7 +128,7 @@ def test_once_does_all_five_duties(svc, clock, apr, exs, org, tenant, queue, ser
 
 
 def test_once_isolates_a_failing_job_against_the_database(svc, apr, exs, org, tenant, queue, server, tmp_path):  # noqa: F811
-    """The anchor folder is missing: that job fails (alerted by run_anchor itself), the others still do their work."""
+    """The folder for the audit copies is missing, so that job fails. The others still do their work."""
     old = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))
     age(old.id)
     jobs, close = build_jobs(executor=SimulatedRestartExecutor(server, timeout_seconds=5),

@@ -1,5 +1,5 @@
-"""Phase 2b execution, unit level (no database): the executor mapping, timeouts as UNKNOWN (APR-10), reconcile verdicts
-(APR-09) and the transition table. The database tests are in test_execution_db.py."""
+"""The parts of an execution that need no database: turning an action into a call, what a timeout means, and how an
+unknown result is settled. The rest is in test_execution_db.py."""
 import re
 import threading
 import time
@@ -78,7 +78,7 @@ def test_apr10_timeout_is_unknown_and_the_call_may_still_land_later():
     deadline = time.time() + 5
     while s.restart_count("payments-api", "PRODUCTION") == 0 and time.time() < deadline:
         time.sleep(0.05)
-    assert s.restart_count("payments-api", "PRODUCTION") == 1  # exactly why a retry would be wrong
+    assert s.restart_count("payments-api", "PRODUCTION") == 1  # it worked, a retry would restart it twice
 
 
 def test_apr10_error_during_dispatch_is_unknown():
@@ -101,10 +101,10 @@ def test_reconcile_verdicts():
     e = SimulatedRestartExecutor(s, timeout_seconds=1)
     a = restart("orders-db", "NONPROD", risk="LOW")  # STOPPED
     assert e.reconcile(a, 0) == "NOT_DONE"
-    assert e.reconcile(a, None) is None                     # no marker: cannot tell
+    assert e.reconcile(a, None) is None                     # nothing to compare with
     s.restart("orders-db", "NONPROD")
     assert e.reconcile(a, 0) == "DONE"
-    assert e.reconcile(a, 5) is None                        # counter went backwards: cannot tell
+    assert e.reconcile(a, 5) is None                        # the counter was reset
     with s._lock:
         s._state[("orders-db", "NONPROD")] = "DEGRADED"
     assert e.reconcile(a, 0) == "UNHEALTHY"
@@ -140,7 +140,7 @@ def test_transition_table_matches_the_database_trigger():
     assert service.can_move("UNKNOWN", "SUCCEEDED") and service.can_move("UNKNOWN", "FAILED")
     for final in service.FINAL:
         assert not any(service.can_move(final, s) for s in service.STATUSES)
-    for s in service.STATUSES:  # UNKNOWN never goes back to a state that could run again
+    for s in service.STATUSES:  # nothing goes back in the queue
         assert not service.can_move(s, "QUEUED")
     assert not service.can_move("UNKNOWN", "RUNNING") and not service.can_move("RUNNING", "RUNNING")
     sql = (ROOT / "db/migrations/014_executions.sql").read_text(encoding="utf-8")
@@ -158,7 +158,7 @@ def test_payload_parsing_accepts_ids_only():
 
 
 def test_sql_is_fixed_text_only():
-    """No SQL is built from run-time values: every statement is a constant and placeholders carry the values."""
+    """SQL put together from strings is how SQL injection starts. Values go in through placeholders only."""
     for module in (service, worker):
         src = Path(module.__file__).read_text(encoding="utf-8")
         assert not re.search(r'execute\(\s*f["\']', src) and ".format(" not in src
