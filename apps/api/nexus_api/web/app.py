@@ -211,9 +211,12 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         set_session_cookie(response, raw)
         return response
 
-    def limited_secret(request: Request, info, action):
-        """Run a check of a code or password, and count it if it was wrong."""
-        key = ("USER_SECRET", str(info.user_id))
+    def limited_secret(request: Request, info, action, secret: str = "code"):
+        """Run a check of a code or password, and count it if it was wrong.
+
+        Codes and passwords are counted apart. With one shared count, a thief who knows the password could type it
+        after every fourth wrong phone code, set the count back to zero, and go on guessing codes forever."""
+        key = ("USER_SECRET", f"{secret}:{info.user_id}")
         check(key)
         try:
             result = action(request.cookies[SESSION_COOKIE])
@@ -320,12 +323,13 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
 
     @app.post("/auth/password/change")
     def password_change(body: PasswordChangeIn, request: Request, info=Depends(policy(AUTHENTICATED))):
-        raw = limited_secret(request, info, lambda s: app.state.svc.change_password(s, body.old_password, body.new_password))
+        raw = limited_secret(request, info, secret="password",
+                             action=lambda s: app.state.svc.change_password(s, body.old_password, body.new_password))
         return with_session(raw, {"ok": True})
 
     @app.post("/auth/reauth", status_code=204)
     def reauth(body: PasswordIn, request: Request, info=Depends(policy(AUTHENTICATED))):
-        limited_secret(request, info, lambda s: app.state.svc.reauthenticate(s, body.password))
+        limited_secret(request, info, secret="password", action=lambda s: app.state.svc.reauthenticate(s, body.password))
         return Response(status_code=204)
 
     @app.post("/auth/mfa-reset/{reset_id}/cancel", status_code=204)

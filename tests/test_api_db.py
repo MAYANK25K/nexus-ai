@@ -330,6 +330,21 @@ def test_auth04_mfa_codes_are_rate_limited_per_user(w):
     assert fresh.send("POST", "/auth/mfa/verify", {"code": right}).status_code == 429
 
 
+def test_auth04_the_right_password_gives_no_new_guesses_for_the_phone_code(w):
+    """Somebody with a stolen password knows one secret. Proving it again and again must not reset the count of the
+    other one, or they can try phone codes forever."""
+    owner, _ = signed_in(w, "MANAGER")
+    thief = w.browser()
+    thief.login(owner.email)
+    right = totp(owner.secret, w.clock.step())
+    wrong = "000000" if right != "000000" else "111111"
+    answers = []
+    for _ in range(3):
+        answers += [thief.send("POST", "/auth/mfa/verify", {"code": wrong}).status_code for _ in range(3)]
+        assert thief.send("POST", "/auth/reauth", {"password": PASSWORD}).status_code == 204
+    assert answers == [400] * 5 + [429] * 4
+
+
 # The whole sign-in
 def test_full_sign_in_flow_rotates_the_session_at_every_step(w):
     email, _ = w.user("MANAGER")
