@@ -70,8 +70,14 @@ class DirectoryAnchorStore:
         path = self.directory / f"anchors-{record['period_start'][:10]}.jsonl"
         created = not path.exists()
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+            fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
             try:
+                # A crash or a full disk can leave half a line. Start a new one, or this record would be glued to it and
+                # nobody could read either.
+                if os.lseek(fd, 0, os.SEEK_END) > 0:
+                    os.lseek(fd, -1, os.SEEK_END)
+                    if os.read(fd, 1) != b"\n":
+                        line = b"\n" + line
                 if os.write(fd, line) != len(line):
                     raise AnchorWriteError("SHORT_WRITE")
                 os.fsync(fd)

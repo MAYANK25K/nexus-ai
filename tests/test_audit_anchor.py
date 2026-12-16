@@ -55,6 +55,21 @@ def test_directory_store_skips_a_torn_last_line(tmp_path):
     assert store.read_all() == [rec]
 
 
+def test_a_torn_line_does_not_swallow_the_next_record(tmp_path, monkeypatch):
+    store = anchor.DirectoryAnchorStore(tmp_path)
+    first, second = anchor.build_record(uuid.uuid4(), AT, HEADS), anchor.build_record(uuid.uuid4(), AT, HEADS)
+    real_write, calls = os.write, []
+
+    def disk_full_once(fd, data):
+        calls.append(len(data))
+        return real_write(fd, data[:20] if len(calls) == 1 else data)
+
+    monkeypatch.setattr(anchor.os, "write", disk_full_once)
+    assert anchor.write_with_retry(store, first, sleep=lambda s: None) == (True, 2, None)
+    store.write(second)
+    assert store.read_all() == [first, second], "a run that says OK must have left a readable record"
+
+
 def test_directory_store_fails_closed_when_unset_or_missing(tmp_path, monkeypatch):
     monkeypatch.delenv("NEXUS_AUDIT_ANCHOR_DIR", raising=False)
     rec = anchor.build_record(uuid.uuid4(), AT, HEADS)
