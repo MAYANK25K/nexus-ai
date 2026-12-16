@@ -241,6 +241,22 @@ test('nothing of the last session is kept: the CSRF token goes when the session 
   expect(lastToken()).toBeUndefined()
 })
 
+test('when the session ends under an open page, the person is told why; a visit without a session is not', async () => {
+  answers['GET /me'] = reply(401, { code: 'SESSION_INVALID' })
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Sign in' })
+  expect(screen.queryByText(/session ended/)).toBeNull()
+  cleanup()
+  answers['GET /me'] = me('EMPLOYEE')
+  answers['GET /incidents'] = { incidents: [], everyone: false }
+  answers['POST /x'] = reply(401, { code: 'SESSION_INVALID' })
+  render(<App />)
+  await screen.findByText('No open requests')
+  await act(async () => { await call('POST', '/x', {}).catch(() => {}) })
+  await screen.findByRole('heading', { name: 'Sign in' })
+  expect(screen.getByText(/session ended/)).toBeTruthy()
+})
+
 test('a manager sees no portal before the sign-in code, an employee needs none', async () => {
   answers['GET /me'] = me('MANAGER', { mfa_verified: false })
   render(<App />)

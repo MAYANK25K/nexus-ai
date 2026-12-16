@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { ApiError, call, explain } from './api'
 import { QrCode } from './QrCode'
 import type { Me } from './types'
-import { CodeInput, Logo, Problem } from './ui'
+import { CodeInput, Logo, Note, Problem } from './ui'
 
 // The sign-in screens: password first, then the 6-digit code, or the first-time setup of that code.
 // useSubmit gives each form its busy flag and error text and ignores a second press while one is running.
@@ -25,7 +25,9 @@ function useSubmit() {
   return { busy, error, run }
 }
 
-export function SignIn({ me, onDone, onSignOut }: { me: Me | null; onDone: () => Promise<void>; onSignOut: () => void }) {
+export function SignIn({ me, ended, onDone, onSignOut }: {
+  me: Me | null; ended: boolean; onDone: () => Promise<void>; onSignOut: () => void
+}) {
   return (
     <main className="door">
       <section className="story">
@@ -39,6 +41,9 @@ export function SignIn({ me, onDone, onSignOut }: { me: Me | null; onDone: () =>
         </ol>
       </section>
       <div className="form">
+        <div role="status">
+          {ended && <Note tone="amb">You were signed out because your session ended. Sign in again to carry on.</Note>}
+        </div>
         {!me ? <Password onDone={onDone} /> : me.mfa_enrolled ? <Code onDone={onDone} /> : <Enroll onDone={onDone} />}
         {me && <button type="button" className="link" onClick={onSignOut}>Use another account</button>}
       </div>
