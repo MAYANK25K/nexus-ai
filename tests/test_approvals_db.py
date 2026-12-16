@@ -129,6 +129,25 @@ def test_apr01_action_rewritten_in_the_database_cannot_be_approved(apr, org, ten
     assert state(a.id) == ("PENDING", None, False)
 
 
+def test_apr01_a_broken_stored_action_is_refused_and_audited(apr, org, tenant):
+    a = apr.request(org["req"].tok, action())
+    owner_sql("UPDATE app.approval_requests SET action = action - 'risk' WHERE id = %s", a.id)
+    assert code_of(apr.decide, org["mgr"].tok, a.id, True, a.action_hash) == "HASH_MISMATCH"
+    assert audit_rows(tenant, a.id)[-1] == ("APPROVAL_DECISION_DENIED", {"code": "HASH_MISMATCH"})
+
+
+def test_apr01_apr07_rewritten_columns_do_not_open_a_production_action_to_an_operator(apr, org, tenant):
+    """The columns say NONPROD and LOW, the hashed action still says PRODUCTION and HIGH."""
+    a = apr.request(org["req"].tok, action())
+    owner_sql("UPDATE app.approval_requests SET environment = 'NONPROD', risk = 'LOW' WHERE id = %s", a.id)
+    assert code_of(apr.decide, org["op"].tok, a.id, True, a.action_hash) == "HASH_MISMATCH"
+    b = apr.request(org["req"].tok, action())
+    apr.decide(org["mgr"].tok, b.id, True, b.action_hash)
+    apr.consume(tenant, b.id, action())
+    owner_sql("UPDATE app.approval_requests SET risk = 'LOW' WHERE id = %s", b.id)  # would skip the pause for risky work
+    assert code_of(apr.assert_dispatchable, tenant, b.id) == "HASH_MISMATCH"
+
+
 def test_app_role_cannot_rewrite_the_action_or_delete(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
     with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:

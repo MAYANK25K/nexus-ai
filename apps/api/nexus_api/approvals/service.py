@@ -167,6 +167,16 @@ def _row(row) -> tuple[Approval, bool]:
     return Approval(*row[:12]), bool(row[12])
 
 
+def _untouched(a: Approval) -> bool:
+    """Is the stored request still what was asked for? Risk and environment are also kept in columns of their own, and
+    those columns decide who may approve. So they must still agree with the hashed action."""
+    try:
+        digest = action_hash(a.tenant_id, a.id, a.expires_at, a.action)
+    except ApprovalError:  # the stored action is not even well formed any more
+        return False
+    return same_hash(digest, a.action_hash) and (a.risk, a.environment) == (a.action["risk"], a.action["environment"])
+
+
 class ApprovalService:
     def __init__(self, sessions: SessionService, app_password: str | None = None,
                  audit_keys: audit.AuditKeys | None = None):
@@ -277,8 +287,7 @@ class ApprovalService:
         if a.risk in FRESH_MFA_RISKS and not who.mfa_recent:
             return "MFA_REQUIRED", who
         # Two questions: was the stored action changed since the request, and does the approver answer for this one?
-        stored_ok = same_hash(action_hash(a.tenant_id, a.id, a.expires_at, a.action), a.action_hash)
-        if not stored_ok or not same_hash(presented_hash, a.action_hash):
+        if not _untouched(a) or not same_hash(presented_hash, a.action_hash):
             return "HASH_MISMATCH", who
         return None, who
 
@@ -378,7 +387,7 @@ class ApprovalService:
                     error = "ALREADY_CONSUMED"
                 elif expired:
                     error = "EXPIRED"
-                elif not same_hash(presented, a.action_hash):
+                elif not _untouched(a) or not same_hash(presented, a.action_hash):
                     error = "HASH_MISMATCH"
                 elif consume:
                     done = c.execute(CONSUME, (a.id, presented)).fetchone()
