@@ -250,6 +250,13 @@ def test_ai13_proposal_validate_directly():
         assert err.value.code == code
 
 
+def test_ai13_a_runbook_for_a_service_with_a_longer_name_is_no_support():
+    text = "To fix orders-db, use service.restart on orders-db. Also see (web-frontend)."
+    for service, expected in [("orders-db", True), ("web-frontend", True), ("orders", False), ("db", False),
+                              ("orders-d", False), ("frontend", False)]:
+        assert fake_model.supports_restart(text, service) is expected, service
+
+
 def test_ai13_the_evidence_set_comes_from_retrieval_not_from_the_investigation_model():
     r = Run()
     fake_id = uuid.uuid4()

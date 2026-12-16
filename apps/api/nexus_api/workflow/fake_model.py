@@ -3,6 +3,7 @@
 It lets the whole system run and be tested for free, with the same result every time. The supervisor also uses the
 search query and the runbook check below when a real model is switched on.
 """
+import re
 import uuid
 from dataclasses import dataclass
 
@@ -33,7 +34,9 @@ def supports_restart(text: str, service: str) -> bool:
     """Does this runbook text talk about restarting this service? A word check, it does not understand the sentence:
     "never use service.restart on payments-api" would pass too. A person reads the text before approving."""
     lowered = text.lower()
-    return "service.restart" in lowered and service in lowered
+    # The service has to stand alone: a runbook for "orders-db" says nothing about a service called "orders".
+    named = re.search(rf"(?<![a-z0-9-]){re.escape(service)}(?![a-z0-9-])", lowered)
+    return "service.restart" in lowered and named is not None
 
 
 def recommend(status, hits, service: str) -> Recommendation:
