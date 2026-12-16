@@ -221,18 +221,7 @@ the demo free, and it gives the same result every time. A real model on your own
 
 ### The life of an incident
 
-```mermaid
-flowchart LR
-  R[Reported] --> O[Routed] --> I[Investigated] --> W[Waiting for approval]
-  W -->|yes| X[Running]
-  W -->|no| N[Rejected]
-  W -->|30 minutes pass| E[Expired]
-  X --> V[Verified: healthy]
-  X --> F[Failed]
-  X --> U[Unknown]
-  U -->|checked later| V
-  U -->|checked later| F
-```
+![From reported to verified, with every way it can stop](images/incident-life.svg)
 
 An incident can only move along these arrows. The database itself refuses every other move. So even a mistake in our own
 code cannot jump from "reported" to "running".

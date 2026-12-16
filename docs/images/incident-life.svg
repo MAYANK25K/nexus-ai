@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 400" width="1000" height="400" role="img" aria-labelledby="t d" font-family="'Atkinson Hyperlegible','Segoe UI',Helvetica,Arial,sans-serif">
+<title id="t">The life of an incident</title>
+<desc id="d">Reported, routed, investigated, waiting for approval, running. Before approval a run can be stopped. A request can be rejected or expire. A running fix ends as verified, failed or unknown. Unknown later becomes verified or failed.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0E5A66"/></marker></defs>
+<rect width="1000" height="400" rx="14" fill="#F2F6F6"/>
+<rect x="20" y="24" width="148" height="84" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="32" y="49" font-size="17" fill="#10262B" font-weight="700">Reported</text>
+<text x="32" y="70" font-size="15" fill="#3F545A">Someone needs</text>
+<text x="32" y="89" font-size="15" fill="#3F545A">help</text>
+<rect x="192" y="24" width="148" height="84" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="204" y="49" font-size="17" fill="#10262B" font-weight="700">Routed</text>
+<text x="204" y="70" font-size="15" fill="#3F545A">Sent to the right</text>
+<text x="204" y="89" font-size="15" fill="#3F545A">step</text>
+<rect x="364" y="24" width="148" height="84" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="376" y="49" font-size="17" fill="#10262B" font-weight="700">Investigated</text>
+<text x="376" y="70" font-size="15" fill="#3F545A">State checked, fix</text>
+<text x="376" y="89" font-size="15" fill="#3F545A">suggested</text>
+<rect x="536" y="24" width="148" height="84" rx="8" fill="#FFF6DF" stroke="#D99A00" stroke-width="2.5"/>
+<text x="548" y="49" font-size="17" fill="#10262B" font-weight="700">Waiting</text>
+<text x="548" y="70" font-size="15" fill="#3F545A">A person must say</text>
+<text x="548" y="89" font-size="15" fill="#3F545A">yes or no</text>
+<rect x="716" y="24" width="268" height="84" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="728" y="49" font-size="17" fill="#10262B" font-weight="700">Running</text>
+<text x="728" y="70" font-size="15" fill="#3F545A">The approved action runs, one time</text>
+<path d="M169 66H189" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M341 66H361" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M513 66H533" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M685 66H713" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="699" y="52" font-size="15" fill="#10262B" font-weight="700" text-anchor="middle">yes</text>
+<rect x="20" y="176" width="492" height="66" rx="8" fill="#FCEBE9" stroke="#A8201A" stroke-width="1.5"/>
+<text x="32" y="201" font-size="17" fill="#10262B" font-weight="700">Stopped</text>
+<text x="32" y="222" font-size="15" fill="#3F545A">It used too many steps or too much AI text. Nothing was asked or run.</text>
+<path d="M94 109V173" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M266 109V173" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M438 109V173" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="536" y="176" width="148" height="104" rx="8" fill="#FCEBE9" stroke="#A8201A" stroke-width="1.5"/>
+<text x="548" y="201" font-size="17" fill="#10262B" font-weight="700">Not approved</text>
+<text x="548" y="222" font-size="15" fill="#3F545A">Rejected: “no”.</text>
+<text x="548" y="241" font-size="15" fill="#3F545A">Expired: no answer</text>
+<text x="548" y="260" font-size="15" fill="#3F545A">in 30 minutes.</text>
+<path d="M610 109V173" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="770" y="176" width="160" height="84" rx="8" fill="#FFF6DF" stroke="#D99A00" stroke-width="1.5"/>
+<text x="782" y="201" font-size="17" fill="#10262B" font-weight="700">Unknown</text>
+<text x="782" y="222" font-size="15" fill="#3F545A">Unclear. Never run</text>
+<text x="782" y="241" font-size="15" fill="#3F545A">again, only checked</text>
+<path d="M850 109V173" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="716" y="318" width="126" height="62" rx="8" fill="#E2F3E8" stroke="#17693F" stroke-width="1.5"/>
+<text x="728" y="343" font-size="17" fill="#10262B" font-weight="700">Verified</text>
+<text x="728" y="364" font-size="15" fill="#3F545A">Healthy again</text>
+<rect x="858" y="318" width="126" height="62" rx="8" fill="#FCEBE9" stroke="#A8201A" stroke-width="1.5"/>
+<text x="870" y="343" font-size="17" fill="#10262B" font-weight="700">Failed</text>
+<text x="870" y="364" font-size="15" fill="#3F545A">It did not work</text>
+<path d="M742 109V315" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M958 109V315" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M806 261V315" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M894 261V315" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+</svg>
