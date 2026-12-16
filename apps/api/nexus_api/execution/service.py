@@ -28,9 +28,6 @@ TRANSITIONS = {"QUEUED": frozenset({"RUNNING", "FAILED"}),
 SELECT_EXECUTION = ("SELECT id, tenant_id, approval_id, job_id, status, attempts, worker_id, lease_expires_at, "
                     "observed_before, outcome_code, created_at, started_at, finished_at, updated_at "
                     "FROM executions WHERE id = %s")
-SELECT_BY_APPROVAL = ("SELECT id, tenant_id, approval_id, job_id, status, attempts, worker_id, lease_expires_at, "
-                      "observed_before, outcome_code, created_at, started_at, finished_at, updated_at "
-                      "FROM executions WHERE approval_id = %s")
 INSERT_JOB = ("INSERT INTO jobs (id, tenant_id, kind, payload, idempotency_key, max_attempts) "
               "VALUES (%s, %s, %s, %s::jsonb, %s, %s)")
 INSERT_EXECUTION = ("INSERT INTO executions (id, tenant_id, approval_id, job_id) VALUES (%s, %s, %s, %s) "
@@ -80,16 +77,6 @@ class TenantStore:
             self._audit_keys = audit.AuditKeys.from_env()
         audit.append(c, self._audit_keys, tenant_id, action, target_type="execution", target_id=execution_id,
                      payload=payload)
-
-    def get(self, tenant_id: uuid.UUID, execution_id: uuid.UUID) -> Execution | None:
-        with self._tenant_tx(tenant_id) as c:
-            row = c.execute(SELECT_EXECUTION, (execution_id,)).fetchone()
-        return Execution(*row) if row else None
-
-    def get_by_approval(self, tenant_id: uuid.UUID, approval_id: uuid.UUID) -> Execution | None:
-        with self._tenant_tx(tenant_id) as c:
-            row = c.execute(SELECT_BY_APPROVAL, (approval_id,)).fetchone()
-        return Execution(*row) if row else None
 
 
 class ExecutionService(TenantStore):
