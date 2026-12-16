@@ -66,12 +66,12 @@ class FakeDb:
     def execute(self, sql, args=()):
         cid = args[0] if args else None
         pick = [e for e in self.events if cid in (None, e[0])]
-        if "FROM audit_events" in sql and "payload" in sql:
-            rows = sorted(pick, key=lambda e: (str(e[0]), e[1]))
+        if "FULL JOIN" in sql:
+            rows = [(*e, *self.heads.get(e[0], (None,) * 3)) for e in sorted(pick, key=lambda e: (str(e[0]), e[1]))]
+            rows += [(r[0], *(None,) * 14, *r[1:]) for r in self.head_rows()
+                     if cid in (None, r[0]) and r[0] not in {e[0] for e in pick}]
         elif "FROM audit_events" in sql:
             rows = [(e[0], e[1], e[11], e[13]) for e in pick]
-        elif "last_seq" in sql:
-            rows = [r for r in self.head_rows() if cid in (None, r[0])]
         else:
             rows = [(r[0],) for r in self.head_rows() if cid in (None, r[0])]
         return type("Cursor", (), {"fetchall": lambda self_: rows})()

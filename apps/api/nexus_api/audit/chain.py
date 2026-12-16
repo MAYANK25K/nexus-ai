@@ -153,19 +153,23 @@ def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> l
 
     With keys=None the HMAC is skipped, so an outside auditor needs no secret. This check cannot see a rewrite by
     somebody who has the database and the key. Comparing with the signed copies can, see verifier.py."""
-    args = (chain_id, chain_id)
+    # One statement on purpose, so that events and heads come from the same moment. With two, an event written in between
+    # looked like a cut-off record and raised a false alarm.
     rows = conn.execute(
-        "SELECT chain_id, seq, occurred_at, actor_id, action, target_type, target_id, correlation_id, payload, "
-        "payload_sha256, prev_hash, event_hash, prev_mac, mac, key_id FROM audit_events "
-        "WHERE (%s::uuid IS NULL OR chain_id = %s) ORDER BY chain_id, seq", args).fetchall()
-    heads = {r[0]: r[1:] for r in conn.execute(
-        "SELECT chain_id, last_seq, last_hash, last_mac FROM audit_chain_heads WHERE (%s::uuid IS NULL OR chain_id = %s)",
-        args).fetchall()}
-    problems, chains = [], {}
+        "SELECT chain_id, e.seq, e.occurred_at, e.actor_id, e.action, e.target_type, e.target_id, e.correlation_id, "
+        "e.payload, e.payload_sha256, e.prev_hash, e.event_hash, e.prev_mac, e.mac, e.key_id, "
+        "h.last_seq, h.last_hash, h.last_mac "
+        "FROM (SELECT * FROM audit_events WHERE %s::uuid IS NULL OR chain_id = %s) e "
+        "FULL JOIN (SELECT * FROM audit_chain_heads WHERE %s::uuid IS NULL OR chain_id = %s) h USING (chain_id) "
+        "ORDER BY chain_id, e.seq", (chain_id,) * 4).fetchall()
+    problems, chains, heads = [], {}, {}
     for row in rows:
-        chains.setdefault(row[0], []).append(row)
-    for cid in sorted(set(chains) | set(heads), key=str):
-        events = chains.get(cid, [])
+        events = chains.setdefault(row[0], [])
+        if row[1] is not None:  # None: a head without any event
+            events.append(row[:15])
+        heads[row[0]] = row[15:]
+    for cid in sorted(chains, key=str):
+        events = chains[cid]
         prev_hash = prev_mac = GENESIS
         for expected, row in enumerate(events, start=1):
             (_, seq, occurred_at, actor_id, action, target_type, target_id, correlation_id, payload,
@@ -189,8 +193,6 @@ def verify(conn, keys: AuditKeys | None, chain_id: uuid.UUID | None = None) -> l
             elif not hmac.compare_digest(link_mac(key, fields, row_prev_mac), mac):
                 problems.append(Problem(cid, seq, "MAC_MISMATCH"))
             prev_hash, prev_mac = event_hash, mac
-        head = heads.get(cid)
-        last = (len(events), prev_hash, prev_mac)
-        if head is None or tuple(head) != last:
+        if heads[cid] != (len(events), prev_hash, prev_mac):
             problems.append(Problem(cid, len(events), "HEAD_MISMATCH"))  # events are missing at the end
     return problems

@@ -95,6 +95,30 @@ def test_aud01_untouched_chain_verifies_also_as_the_verifier_role(keys, cid):
             v.execute("INSERT INTO app.audit_chain_heads (chain_id) VALUES (%s)", (uuid.uuid4(),))
 
 
+def test_aud01_events_written_during_the_check_are_no_false_alarm(keys, cid):
+    write(keys, cid, 3)
+
+    class BusySystem:
+        """Somebody writes one more event after every query of the check."""
+
+        def __init__(self, conn):
+            self.conn = conn
+
+        def execute(self, *args):
+            done = self.conn.execute(*args)
+            write(keys, cid, 1)
+            return done
+
+    with auth_conn() as c:
+        assert chain.verify(BusySystem(c), keys, cid) == []
+
+
+def test_aud03_events_without_a_head_are_detected(keys, cid):
+    write(keys, cid, 2)
+    tamper("DELETE FROM app.audit_chain_heads WHERE chain_id = %s", cid)
+    assert problems(keys, cid) == [(2, "HEAD_MISMATCH")]
+
+
 def test_aud02_editing_any_field_of_any_event_is_detected(keys, cid):
     write(keys, cid, 3)
     for seq in (1, 2, 3):
