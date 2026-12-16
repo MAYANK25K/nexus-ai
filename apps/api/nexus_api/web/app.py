@@ -28,7 +28,7 @@ from nexus_api.tools.simulated_mcp import SimulatedMcpServer, default_registry
 from nexus_api.web import knowledge as knowledge_routes
 from nexus_api.web import screens
 from nexus_api.web.security import (
-    SESSION_COOKIE, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, is_page, set_session_cookie,
+    SESSION_COOKIE, RequestLog, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, is_page, set_session_cookie,
 )
 from nexus_api.workflow.service import RunView, WorkflowService
 
@@ -46,6 +46,8 @@ STATUS = {
     "TOOL_FAILED": 502, "TOOL_OUTPUT_INVALID": 502,
     # run budgets (TOOL-04): the run was stopped on purpose; repeating the same request will not help
     "BUDGET_ITERATIONS": 422, "BUDGET_TOOL_CALLS": 422, "BUDGET_TOKENS": 422,
+    # the model (D-33): nothing was proposed; the same request can be tried again
+    "MODEL_UNAVAILABLE": 503, "MODEL_OUTPUT_INVALID": 502, "ROUTE_NOT_ALLOWED": 502,
 }
 
 
@@ -174,6 +176,7 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
     app.state.workflow = workflow or default_workflow(app.state.svc, app.state.mcp_server)
     app.state.embedder = embedder or default_embedder()  # versions and searches must use the same embedder
     app.add_middleware(SecurityMiddleware, settings=settings)
+    app.add_middleware(RequestLog)  # added last, so it is outermost and also sees refused requests
 
     @app.exception_handler(IdentityError)
     async def identity_error(request, exc):
