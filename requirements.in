@@ -1,9 +1,9 @@
-# Runtime packages we ask for. Exact versions are the Phase 0 candidate pins
-# (docs/PHASE0_REVIEW_CHECKLIST.md, section B). requirements.lock is generated from this file.
+# The packages the product needs, each at one exact version. requirements.lock is generated from this file with
+# uv pip compile (the exact command is on the first lines of the lock); never edit the lock by hand.
 langgraph==1.2.25
 langgraph-checkpoint==4.3.2
 langgraph-checkpoint-postgres==3.3.0
-# pinned directly: 0.4.17 is the first release on meteorjson instead of the unpatched orjson (decision D-22)
+# Pinned directly: 0.4.17 is the first release that uses meteorjson instead of the unpatched orjson (decision D-22).
 langgraph-sdk==0.4.17
 langsmith==0.16.12
 langchain-core==1.9.1

@@ -1,4 +1,4 @@
-# Tools used while developing and in CI, never shipped. Locked separately in requirements-dev.lock.
+# Tools for developing and for CI that are not part of the product. Locked in requirements-dev.lock.
 -c requirements.lock
 pytest
 pip-audit

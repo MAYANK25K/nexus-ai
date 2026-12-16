@@ -1,7 +1,7 @@
-"""TRACE-01: the security docs must agree with each other.
+"""TRACE-01: the security documents must agree with each other.
 
-Runs the checker from tools/ on docs/. If someone adds a threat without tests
-(or a test without a threat) this fails before the change can be merged.
+Runs tools/check_traceability.py on docs/. It fails when a threat has no test, a test has no threat, or a document
+has no Status line.
 """
 import subprocess
 import sys

@@ -1,5 +1,5 @@
-# Every dependency manifest, workflow and infrastructure file has a named owner (OPS-04).
-# To make this binding, turn on branch protection "Require review from Code Owners" for main (a repository setting).
+# Every dependency list, workflow and infrastructure file has a named owner (test OPS-04 checks this).
+# The owner is only binding once the GitHub setting "Require review from Code Owners" is switched on for main.
 *                          @MAYANK25K
 /requirements*.in          @MAYANK25K
 /requirements*.lock        @MAYANK25K

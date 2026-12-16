@@ -1,4 +1,4 @@
-# False positives only. Each line names one commit, file, rule and line; a real secret is never listed here.
-# Test fixture in tests/test_audit.py (a made-up string proving that secret-shaped values are refused by the audit
-# payload rules). Replaced in the next commit; this commit is already pushed and history is never rewritten.
+# False alarms only. Each line names one commit, file, rule and line. A real secret never goes in this list.
+# This one is a made-up string in tests/test_audit.py that checks the audit log refuses secret-looking values. The
+# test was changed in the next commit, but the old commit is already public and we do not rewrite history.
 c0e7ac920244fb1b8c446b8774bc869fbef2bb712638fc964942e0b65556c092:tests/test_audit.py:generic-api-key:22

@@ -1,7 +1,7 @@
-"""Step 2 checks: the CI itself must follow our supply-chain rules.
+"""The CI files must follow our own supply-chain rules.
 
-A scanner that can be swapped under us is worse than no scanner, so these
-tests read the workflow files and fail if a rule is broken.
+A scanner that someone can swap behind our back is worse than none, so these tests read the workflow files and fail
+when a rule is broken.
 """
 import re
 from pathlib import Path
@@ -16,7 +16,7 @@ def test_workflows_exist():
 
 
 def test_every_action_is_pinned_by_full_commit_sha():
-    # Tags can be moved to malicious code (this happened to trivy-action in 2026). A SHA cannot.
+    # A tag can be moved to different code afterwards (it happened to trivy-action in 2026). A commit hash cannot.
     for path in WORKFLOWS:
         for line in path.read_text(encoding="utf-8").splitlines():
             m = re.search(r"uses:\s*(\S+)", line)
@@ -32,7 +32,7 @@ def test_default_permissions_are_read_only():
 
 
 def test_no_pull_request_target():
-    # pull_request_target runs with secrets on code from forks: a classic attack path.
+    # pull_request_target runs code from a fork while holding our secrets, a well-known way to steal them.
     for path in WORKFLOWS:
         assert "pull_request_target" not in path.read_text(encoding="utf-8")
 
