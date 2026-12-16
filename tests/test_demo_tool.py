@@ -1,4 +1,5 @@
 """tools/demo.py: preparing .env must never change a value the owner set, and must never leak one."""
+import os
 import sys
 from pathlib import Path
 
@@ -47,3 +48,15 @@ def test_the_folders_it_fills_with_secrets_are_ignored_by_git():
 def test_an_unknown_command_only_prints_the_help(capsys):
     assert demo.main(["delete-everything"]) == 1
     assert "setup" in capsys.readouterr().out
+
+
+def test_the_demo_never_uses_the_development_database(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    env.write_text("POSTGRES_PORT=5433\nNEXUS_AUDIT_ANCHOR_DIR=C:/dev-anchors\n", encoding="utf-8")
+    monkeypatch.setattr(demo, "ENV_FILE", env)
+    monkeypatch.setattr(os, "environ", os.environ.copy())  # nothing leaks into the other tests
+    for name in ("POSTGRES_PORT", "NEXUS_AUDIT_ANCHOR_DIR", "COMPOSE_PROJECT_NAME", "NEXUS_DEMO_PORT"):
+        os.environ.pop(name, None)
+    demo.load()
+    assert os.environ["POSTGRES_PORT"] == "5434" and os.environ["COMPOSE_PROJECT_NAME"] == "nexus-demo"
+    assert os.environ["NEXUS_AUDIT_ANCHOR_DIR"].endswith("/anchors/demo")

@@ -22,7 +22,7 @@ python tools/demo.py start     # then open http://127.0.0.1:8000/ui/login
 ```
 
 `setup` fills only the settings that are missing in `.env` and never prints them. Use the address exactly as written
-(`127.0.0.1`, not `localhost`).
+(`127.0.0.1`, not `localhost`). The demo has its own database (port 5434), separate from any development database.
 
 ### The demo, step by step
 
@@ -46,8 +46,7 @@ python tools/demo.py verify
 ```
 
 It should end with "every chain matches the trusted anchors". Forgot the passwords? `python tools/demo.py passwords`.
-Stop the website with Ctrl+C and the database with
-`docker compose --env-file .env -f infra/docker-compose.yml stop`.
+Stop the website with Ctrl+C and the database with `python tools/demo.py stop`.
 
 ## Watch the AI steps in LangSmith (optional)
 

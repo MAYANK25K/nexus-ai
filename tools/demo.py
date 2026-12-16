@@ -4,10 +4,14 @@
     python tools/demo.py start     run the website at http://127.0.0.1:8000/ui/login  (Ctrl+C stops it)
     python tools/demo.py verify    check the audit chain and compare it with a signed copy kept outside the database
     python tools/demo.py passwords give the four demo accounts new passwords and print them
+    python tools/demo.py stop      stop the demo database (its data is kept)
 
 `setup` is safe to run again. In .env it only fills settings that are missing or empty; it never changes a value you
 set and never prints a secret. The demo accounts' passwords are printed once. Everything runs on this computer only:
 no cloud service, no payment.
+
+The demo has its OWN database (Docker project "nexus-demo", port 5434) and anchor folder, so it never mixes with a
+development or test database. Set NEXUS_DEMO_PORT to use another port.
 """
 import os
 import secrets
@@ -60,9 +64,26 @@ def fill_env(path: Path = ENV_FILE, template: Path = ROOT / ".env.example", valu
     return filled + missing
 
 
+def isolate() -> None:
+    """Point every command at the demo's own database and anchor folder, whatever .env says for development."""
+    os.environ["COMPOSE_PROJECT_NAME"] = "nexus-demo"
+    os.environ["POSTGRES_PORT"] = os.environ.get("NEXUS_DEMO_PORT") or "5434"
+    os.environ["NEXUS_AUDIT_ANCHOR_DIR"] = (ROOT / "anchors" / "demo").as_posix()
+
+
 def load() -> None:
     from db.conn import load_env
+    isolate()  # before reading .env: values already in the environment win over the file
     load_env(ENV_FILE)
+
+
+def compose(*argv: str) -> None:
+    run("docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra" / "docker-compose.yml"), *argv)
+
+
+def stop() -> None:
+    load()
+    compose("stop")
 
 
 def run(*argv: str) -> None:
@@ -82,8 +103,7 @@ def setup() -> None:
         Path(os.environ.get(name) or ROOT / folder).mkdir(parents=True, exist_ok=True)
     make_signing_key()
     print("[2/5] folders and anchor signing key ready")
-    run("docker", "compose", "--env-file", str(ENV_FILE), "-f", str(ROOT / "infra" / "docker-compose.yml"),
-        "up", "-d", "--wait", "db")
+    compose("up", "-d", "--wait", "db")
     print("[3/5] database is running")
     run(sys.executable, "-m", "db.setup")
     print("[4/5] tables and roles ready")
@@ -132,7 +152,7 @@ def passwords() -> None:
 
 
 def main(argv=None) -> int:
-    commands = {"setup": setup, "start": start, "verify": verify, "passwords": passwords}
+    commands = {"setup": setup, "start": start, "verify": verify, "passwords": passwords, "stop": stop}
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1 or args[0] not in commands:
         print(__doc__)

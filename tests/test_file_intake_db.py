@@ -106,7 +106,7 @@ def test_file01_audit_payload_holds_no_file_name(intake_svc, app, tenants):
 
 
 def test_file01_intake_fails_closed_without_an_upload_dir(app, keys, monkeypatch):
-    monkeypatch.delenv("NEXUS_UPLOAD_DIR", raising=False)
+    monkeypatch.setenv("NEXUS_UPLOAD_DIR", "")  # blank, not deleted: every connection re-reads .env
     with pytest.raises(UploadConfigError):
         FileIntake(app, keys)
 
