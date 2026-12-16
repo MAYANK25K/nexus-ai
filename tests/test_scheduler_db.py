@@ -10,7 +10,7 @@ from db.conn import connect
 from nexus_api.approvals.service import ApprovalService
 from nexus_api.audit.anchor import DirectoryAnchorStore
 from nexus_api.execution.executor import SimulatedRestartExecutor
-from nexus_api.execution.service import ExecutionService
+from nexus_api.execution.service import JOB_KIND, ExecutionService
 from nexus_api.scheduler import Scheduler, build_jobs
 from nexus_api.tools.simulated_mcp import SimulatedMcpServer
 from ops.alerts import AlertChannel
@@ -19,6 +19,15 @@ from test_execution_db import anchor_healthy, approved, execution, exs, queue, r
 from test_execution import restart
 from test_mfa_db import admin_sql, env  # noqa: F401
 from test_mfa_reset_db import make_due
+
+
+def run_execution_job(server, channel=None):  # noqa: F811
+    jobs, close = build_jobs(executor=SimulatedRestartExecutor(server, timeout_seconds=5),
+                             channel=channel or AlertChannel())
+    try:
+        next(j for j in jobs if j.name == "execution").fn()
+    finally:
+        close()
 
 
 def status_of(aid):
@@ -148,10 +157,26 @@ def test_execution_job_runs_until_the_queue_is_idle(apr, exs, org, tenant, queue
     for _ in range(3):
         a = approved(apr, org, restart())
         ids.append(exs.submit(tenant, a.id, restart()).id)
-    jobs, close = build_jobs(executor=SimulatedRestartExecutor(server, timeout_seconds=5), channel=AlertChannel())
-    try:
-        job = next(j for j in jobs if j.name == "execution")
-        job.fn()
-    finally:
-        close()
+    run_execution_job(server)
     assert [execution(i)[0] for i in ids] == ["SUCCEEDED"] * 3
+
+
+def test_queue_04_a_dead_job_sends_an_alert_from_the_real_scheduler(tenant, queue, server):  # noqa: F811
+    job_id = queue.enqueue(tenant, JOB_KIND, {"not": "a real job"})
+    sent = []
+
+    class Channel:
+        def send(self, alert):
+            sent.append(alert)
+
+    run_execution_job(server, Channel())
+    assert [a.title for a in sent] == ["Job moved to dead-letter"] and str(job_id) in sent[0].body
+
+
+def test_two_schedulers_never_share_a_worker_name(apr, exs, org, tenant, queue, server):  # noqa: F811
+    names = set()
+    for _ in range(2):  # the same process id both times, like two containers
+        e = exs.submit(tenant, approved(apr, org, restart()).id, restart())
+        run_execution_job(server)
+        names.add(execution(e.id)[3])
+    assert len(names) == 2

@@ -14,6 +14,7 @@ import signal
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -128,7 +129,7 @@ def build_jobs(executor=None, anchor_store=None, channel=None) -> tuple[list[Job
     from nexus_api.identity.mfa import MfaService
     from nexus_api.job_queue import JobQueue
     from nexus_api.tools.simulated_mcp import SimulatedMcpServer
-    from ops.alerts import AlertChannel
+    from ops.alerts import AlertChannel, dead_job_alert
 
     env = os.environ
     executor = executor or SimulatedRestartExecutor(SimulatedMcpServer(), timeout_seconds=5)
@@ -136,8 +137,12 @@ def build_jobs(executor=None, anchor_store=None, channel=None) -> tuple[list[Job
     mfa = MfaService()
     approvals = ApprovalService(mfa)
     queue = JobQueue(conninfo_for("nexus_app", env["NEXUS_APP_PASSWORD"]),
-                     conninfo_for("nexus_job_claim", env["NEXUS_JOB_CLAIM_PASSWORD"]))
-    worker = ExecutionWorker(queue, approvals, executor, f"scheduler-{os.getpid()}", lease_seconds=60)
+                     conninfo_for("nexus_job_claim", env["NEXUS_JOB_CLAIM_PASSWORD"]),
+                     on_dead=dead_job_alert(channel))
+    # The process id is not enough: in containers every copy can be process 1. With equal names one copy could close a
+    # job that the other one is holding.
+    name = f"scheduler-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    worker = ExecutionWorker(queue, approvals, executor, name, lease_seconds=60)
     reconciler = Reconciler(executor)
 
     def execution() -> None:
