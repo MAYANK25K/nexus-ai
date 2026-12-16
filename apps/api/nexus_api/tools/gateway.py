@@ -143,7 +143,7 @@ def _size_ok(raw) -> bool:
     try:
         data = raw.model_dump(mode="json") if isinstance(raw, BaseModel) else raw
         return len(json.dumps(data, default=str).encode("utf-8")) <= MAX_OUTPUT_BYTES
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # RecursionError: nested thousands of levels deep
         return False
 
 

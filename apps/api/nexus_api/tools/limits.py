@@ -95,7 +95,7 @@ def run_with_deadline(fn, seconds: float):
     def target():
         try:
             box["value"] = fn()
-        except Exception:
+        except BaseException:  # also sys.exit() in a tool, otherwise there is neither a value nor an error
             box["error"] = True
         finally:
             done.set()

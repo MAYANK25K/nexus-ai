@@ -1,6 +1,7 @@
 """Time limit, calls per minute, circuit breaker and budgets, without a database. The clock is a fake one, so nothing
 sleeps; only the time limit really waits 50 ms.
 """
+import sys
 import threading
 import uuid
 
@@ -45,6 +46,11 @@ class Probe:
             self.release.wait(5)
         if self.mode == "bad":
             return {"state": 1}
+        if self.mode == "deep":
+            nested = []
+            for _ in range(100_000):
+                nested = [nested]
+            return {"state": nested}
         return {"state": "OK"}
 
 
@@ -91,7 +97,9 @@ def test_handler_error_and_bad_output_are_codes_only():
     refused(gw, session(), "TOOL_FAILED")
     probe.mode = "bad"
     refused(gw, session(), "TOOL_OUTPUT_INVALID")
-    assert "CANARY" not in repr(rec.records)
+    probe.mode = "deep"
+    refused(gw, session(), "TOOL_OUTPUT_INVALID")
+    assert len(rec.records) == 3 and "CANARY" not in repr(rec.records)
 
 
 # Calls per minute
@@ -256,6 +264,7 @@ def test_run_with_deadline_does_not_keep_the_exception():
     def boom():
         raise ValueError("CANARY")
     assert lim.run_with_deadline(boom, 1) == (lim.ERROR, None)
+    assert lim.run_with_deadline(lambda: sys.exit(3), 1) == (lim.ERROR, None)
 
 
 def test_limits_are_validated():
