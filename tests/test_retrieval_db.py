@@ -16,7 +16,7 @@ from db.setup import run as run_setup
 from nexus_api.audit import chain
 from nexus_api.knowledge.access import KnowledgeError, scope
 from nexus_api.knowledge.documents import KnowledgeService
-from nexus_api.knowledge.retrieval import SEARCH_SQL, HashEmbedder, Retriever, vector_literal
+from nexus_api.knowledge.retrieval import SEARCH_SQL, HashEmbedder, OllamaEmbedder, Retriever, vector_literal
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
 import seed_runbook  # noqa: E402
@@ -332,6 +332,50 @@ def test_seeded_runbook_is_approved_searchable_and_idempotent(conn, keys):
     assert len(events(tenant, "DOCUMENT_VERSION_APPROVED")) == 1 and chain_ok(keys, tenant)
     assert seed_runbook.main(["--tenant-id", str(tenant), "--approver", str(operator)]) == 2  # not an ORG_ADMIN
 
+
+
+def test_search_goes_on_with_words_when_the_model_does_not_answer(org, conn):
+    class Down(HashEmbedder):
+        def embed(self, texts):
+            raise KnowledgeError("EMBEDDER_UNAVAILABLE")
+    hits = Retriever(conn, Down()).search(org.a, org.ops_user, QUERY, k=20)
+    assert {h.citation.document_id for h in hits} == {org.ops_doc}, "found, and still only in the own department"
+    assert all(h.text_rank and h.vector_rank is None for h in hits)
+    assert Retriever(conn, Down()).search(org.a, org.ops_user, "zeppelin", k=20) == []
+
+
+def test_seed_waits_for_a_cold_model_and_follows_a_changed_model(conn, keys, monkeypatch):
+    tenant = _tenant()
+    admin_id = new_user(tenant, "ORG_ADMIN")
+    for name in ("NEXUS_OLLAMA_URL", "NEXUS_EMBED_MODEL"):
+        monkeypatch.setenv(name, "")
+    first = seed_runbook.seed(conn, keys, tenant, admin_id)
+    waits = []
+
+    def embed(self, texts):
+        waits.append(self.timeout)
+        return HashEmbedder().embed(texts)
+    monkeypatch.setattr(OllamaEmbedder, "embed", embed)
+    monkeypatch.setenv("NEXUS_OLLAMA_URL", "http://127.0.0.1:9")
+    monkeypatch.setenv("NEXUS_EMBED_MODEL", "nomic-embed-text")
+    second = seed_runbook.seed(conn, keys, tenant, admin_id)
+    assert second["created"] and second["document_id"] == first["document_id"] and waits == [120.0]
+    hits = Retriever(conn).search(tenant, admin_id, "restart payments-api")
+    assert hits and {h.citation.document_version_id for h in hits} == {second["version_id"]}
+    assert not seed_runbook.seed(conn, keys, tenant, admin_id)["created"]
+
+
+def test_seed_says_what_to_do_when_the_model_does_not_answer(env, monkeypatch, capsys):
+    tenant = _tenant()
+    admin_id = new_user(tenant, "ORG_ADMIN")
+    monkeypatch.setenv("NEXUS_OLLAMA_URL", "http://127.0.0.1:9")  # nothing listens there
+    monkeypatch.setenv("NEXUS_EMBED_MODEL", "nomic-embed-text")
+    assert seed_runbook.main(["--tenant-id", str(tenant), "--approver", str(admin_id)]) == 2
+    err = capsys.readouterr().err
+    assert "EMBEDDER_UNAVAILABLE" in err and "ollama list" in err and "ollama pull nomic-embed-text" in err
+    import seed_demo
+    assert seed_demo.main(["--tenant-name", f"t {uuid.uuid4()}", "--email-domain", f"{uuid.uuid4().hex}.test"]) == 2
+    assert "ollama list" in capsys.readouterr().err
 
 
 def test_setup_moves_a_pre_existing_vector_extension_into_app(env):

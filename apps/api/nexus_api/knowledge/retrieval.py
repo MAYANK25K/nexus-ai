@@ -7,7 +7,9 @@ database (migration 015), the filters inside SEARCH_SQL, and enforce() at the en
 others look sufficient.
 """
 import hashlib
+import http.client
 import json
+import logging
 import math
 import os
 import re
@@ -25,12 +27,15 @@ MAX_CHUNKS = 2000
 MAX_QUERY_CHARS = 1000
 MAX_RESULTS = 20
 RRF_K = 60
+# After a restart of the computer, Ollama reads the model from disk before it answers. We measured more than 30 seconds
+# for that, 2.6 seconds when the files were read before, and 0.05 seconds once the model is loaded. Tools can wait for
+# it. A web request should not, so a search goes on without vectors after the shorter time.
+REQUEST_SECONDS = 30.0
+COLD_START_SECONDS = 120.0
+log = logging.getLogger("nexus.knowledge")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 TOKEN = re.compile(r"[a-z0-9]+")
 EMBEDDER_ID = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,79}$")
-
-RetrievalError = KnowledgeError
-
 
 # Chunking
 def clean_text(text: str) -> str:
@@ -127,7 +132,7 @@ class OllamaEmbedder:
     """Vectors from a model in Ollama, for example nomic-embed-text. The model must return 768 numbers per text, since
     the database column has that size. Every problem ends as EMBEDDER_UNAVAILABLE, also a model of another size."""
 
-    def __init__(self, url: str, model: str, timeout: float = 30.0, dim: int = EMBED_DIM):
+    def __init__(self, url: str, model: str, timeout: float = REQUEST_SECONDS, dim: int = EMBED_DIM):
         parts = urllib.parse.urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment:
             raise ValueError("NEXUS_OLLAMA_URL must be an http(s) URL with a host")
@@ -138,9 +143,9 @@ class OllamaEmbedder:
         self.model, self.timeout, self.dim = model, timeout, dim
 
     @classmethod
-    def from_env(cls) -> "OllamaEmbedder | None":
+    def from_env(cls, timeout: float = REQUEST_SECONDS) -> "OllamaEmbedder | None":
         url, model = os.environ.get("NEXUS_OLLAMA_URL", "").strip(), os.environ.get("NEXUS_EMBED_MODEL", "").strip()
-        return cls(url, model) if url and model else None
+        return cls(url, model, timeout) if url and model else None
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
@@ -164,13 +169,14 @@ class OllamaEmbedder:
                     raise ValueError("finite")
                 out.append(_normalise(floats))
             return out
-        except (OSError, ValueError, KeyError, TypeError):
+        # HTTPException: something else answers on that port. The last two: absurd numbers or nesting in the answer.
+        except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, OverflowError, RecursionError):
             raise KnowledgeError("EMBEDDER_UNAVAILABLE") from None
 
 
-def default_embedder() -> Embedder:
+def default_embedder(timeout: float = REQUEST_SECONDS) -> Embedder:
     """Ollama if both NEXUS_OLLAMA_URL and NEXUS_EMBED_MODEL are set, otherwise the stand-in."""
-    return OllamaEmbedder.from_env() or HashEmbedder()
+    return OllamaEmbedder.from_env(timeout) or HashEmbedder()
 
 
 def vector_literal(vector: Sequence[float], dim: int = EMBED_DIM) -> str:
@@ -219,7 +225,8 @@ class Row:
 
 # visible: the chunks this person may see. Both rankings read only from here, so a filter cannot be forgotten in one.
 # fts:     ranked by words. websearch_to_tsquery wants every word of the question in the same chunk.
-# vec:     ranked by distance between vectors. It always finds something, even if nothing fits the question.
+# vec:     ranked by distance between vectors. It always finds something, even if nothing fits the question. Without a
+#          vector for the question (e is NULL) this list is empty and the words decide alone.
 # The two kinds of score cannot be added, so we add 1 / (60 + rank) from each list (reciprocal rank fusion). First place
 # in both lists gives 1/61 + 1/61 = 0.0328, first place in only one of them 0.0164.
 SEARCH_SQL = """
@@ -244,7 +251,8 @@ fts AS (
 ),
 vec AS (
     SELECT id, row_number() OVER (ORDER BY dist, id) AS r FROM (
-        SELECT id, embedding <=> %(e)s::vector AS dist FROM visible ORDER BY dist, id LIMIT %(pool)s) ranked
+        SELECT id, embedding <=> %(e)s::vector AS dist FROM visible WHERE %(e)s::vector IS NOT NULL
+        ORDER BY dist, id LIMIT %(pool)s) ranked
 )
 SELECT vis.id, vis.tenant_id, vis.department_id, vis.document_id, vis.document_version_id, vis.version, vis.status,
        vis.ordinal, vis.text, fts.r, vec.r,
@@ -278,12 +286,18 @@ class Retriever:
 
     def search(self, tenant_id: uuid.UUID, user_id: uuid.UUID, query: str, k: int = 5) -> list[Hit]:
         """The best k chunks of approved documents in the departments of this user."""
-        if not isinstance(query, str) or not query.strip() or len(query) > MAX_QUERY_CHARS:
+        query = clean_text(query) if isinstance(query, str) else ""
+        if not query.strip() or len(query) > MAX_QUERY_CHARS:
             raise KnowledgeError("BAD_QUERY")
         if not isinstance(k, int) or not 1 <= k <= MAX_RESULTS:
             raise KnowledgeError("BAD_LIMIT")
-        query = clean_text(query)
-        embedding = vector_literal(self.embedder.embed([query])[0], EMBED_DIM)
+        try:
+            embedding = vector_literal(self.embedder.embed([query])[0], EMBED_DIM)
+        except KnowledgeError as exc:
+            if exc.code != "EMBEDDER_UNAVAILABLE":
+                raise
+            log.warning("the embedding model did not answer, so this search uses words only")
+            embedding = None
         with self.conn.transaction():
             scope(self.conn, tenant_id, user_id)
             require(self.conn, tenant_id, user_id, "knowledge.read")

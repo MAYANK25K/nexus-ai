@@ -2,6 +2,7 @@
 import json
 import math
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -102,6 +103,27 @@ def test_ollama_embedder_uses_api_embed_and_checks_every_vector(ollama):
     assert code_of(OllamaEmbedder("http://127.0.0.1:9", "m", timeout=1).embed, ["a"]) == "EMBEDDER_UNAVAILABLE"
 
 
+@pytest.mark.parametrize("answer", [b"220 mail.example.test ESMTP\r\n", b"",
+                                    b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\n{\"embeddings\": [[1.0",
+                                    b"HTTP/1.1 200 OK\r\n\r\n{\"embeddings\": [[1" + b"0" * 400 + b", 0" * (EMBED_DIM - 1) + b"]]}",
+                                    b"HTTP/1.1 200 OK\r\n\r\n" + b"[" * 200_000])
+def test_ollama_nonsense_answers_never_escape_as_another_error(ollama, monkeypatch, answer):
+    monkeypatch.setattr(FakeOllama, "do_POST", lambda self: self.wfile.write(answer))
+    assert code_of(OllamaEmbedder(ollama, "m", timeout=5).embed, ["a"]) == "EMBEDDER_UNAVAILABLE"
+
+
+def test_ollama_that_is_too_slow_is_given_up(ollama):
+    FakeOllama.reply = lambda body: time.sleep(1.5) or {"embeddings": [[1.0] * EMBED_DIM]}
+    assert code_of(OllamaEmbedder(ollama, "m", timeout=0.3).embed, ["a"]) == "EMBEDDER_UNAVAILABLE"
+    assert len(OllamaEmbedder(ollama, "m", timeout=10).embed(["a"])) == 1
+
+
+def test_web_requests_wait_less_than_the_setup_tools(monkeypatch):
+    monkeypatch.setenv("NEXUS_OLLAMA_URL", "http://127.0.0.1:11434")
+    monkeypatch.setenv("NEXUS_EMBED_MODEL", "nomic-embed-text")
+    assert default_embedder().timeout == 30 and default_embedder(retrieval.COLD_START_SECONDS).timeout == 120
+
+
 def test_ollama_is_off_unless_configured_and_refuses_odd_urls(monkeypatch):
     monkeypatch.delenv("NEXUS_OLLAMA_URL", raising=False)
     monkeypatch.delenv("NEXUS_EMBED_MODEL", raising=False)
@@ -141,6 +163,7 @@ def test_search_sql_carries_both_filters_and_no_free_formatting():
 def test_search_validates_input_before_touching_the_database():
     r = Retriever(conn=None, embedder=HashEmbedder())
     assert code_of(r.search, T, uuid.uuid4(), "") == "BAD_QUERY"
+    assert code_of(r.search, T, uuid.uuid4(), "\x00 \x07") == "BAD_QUERY"  # nothing is left after cleaning
     assert code_of(r.search, T, uuid.uuid4(), "x" * 1001) == "BAD_QUERY"
     assert code_of(r.search, T, uuid.uuid4(), "ok", k=0) == "BAD_LIMIT"
     assert code_of(r.search, T, uuid.uuid4(), "ok", k=21) == "BAD_LIMIT"
