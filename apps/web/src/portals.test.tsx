@@ -116,6 +116,16 @@ test('a request you may not decide, or that ran out of time, cannot be pressed',
   expect(screen.getByRole('button', { name: 'Reject' })).toHaveProperty('disabled', true)
 })
 
+test('a request that ran out of time while the page was open never says "Expired left to answer"', async () => {
+  const d = detail()
+  serve({ ...d, approval: { ...d.approval!, expires_at: ago(), can_decide: false } })
+  render(<Operations />)
+  await screen.findByText(/The time to answer has run out/)
+  const line = screen.getByRole('list', { name: 'Where it is now' })
+  expect(line.textContent).toContain('Time to answer ran out')
+  expect(document.body.textContent).not.toMatch(/Expired (left|to answer)/)
+})
+
 test('an unknown result offers no way to run it again', async () => {
   serve(detail({ state: 'UNKNOWN' }))
   render(<Operations />)

@@ -143,7 +143,8 @@ function Next({ d, now, onDone, onDecide }: {
   if (d.state === 'AWAITING_APPROVAL' && a) return a.can_decide ? <Decision d={d} now={now} onDecide={onDecide} /> : (
     <section className="card" aria-live="polite">
       <h2>Waiting for {production ? 'a manager' : 'a colleague'}</h2>
-      <p>You have nothing to do now. They have {left(a.expires_at, now)} to answer, and nothing runs before they say yes.</p>
+      <p>You have nothing to do now. {new Date(a.expires_at).getTime() <= now ? 'The time to answer has run out'
+        : `They have ${left(a.expires_at, now)} to answer`}, and nothing runs before they say yes.</p>
     </section>
   )
   return <Outcome d={d} />

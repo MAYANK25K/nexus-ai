@@ -120,7 +120,9 @@ export function Handoff({ d, now }: { d: Detail; now: number }) {
     ['Report', `${person(d.reporter)}, ${when(d.created_at, now)}`],
     ['Check', here > 1 ? `NEXUS, ${at('WORKFLOW_INVESTIGATED')}` : bad ? 'Stopped by a limit' : 'IT chooses the service'],
     ['Approval', a?.decided_at ? `${person(a.decided_by)} said ${s === 'REJECTED' ? 'no' : 'yes'}, ${time(a.decided_at)}`
-      : s === 'EXPIRED' ? 'Nobody answered in time' : a ? `${left(a.expires_at, now)} left to answer` : 'Not asked yet'],
+      : s === 'EXPIRED' ? 'Nobody answered in time'
+      : a ? (new Date(a.expires_at).getTime() <= now ? 'Time to answer ran out' : `${left(a.expires_at, now)} left to answer`)
+      : 'Not asked yet'],
     ['Restart', s === 'UNKNOWN' ? 'No clear answer' : here === 3 ? 'Running now' : here > 3 ? `NEXUS, ${at('EXECUTION_STARTED')}` : 'Once, by NEXUS'],
     ['Healthy', s === 'FAILED' ? 'It is not healthy' : here > 4 ? `NEXUS, ${at('WORKFLOW_VERIFIED')}` : 'Checked again'],
   ]
