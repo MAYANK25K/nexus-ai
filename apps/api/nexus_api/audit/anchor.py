@@ -139,6 +139,9 @@ def signing_store(store: AnchorStore, signer=SIGNER_FROM_ENV) -> AnchorStore:
             log.error("audit anchor signing key unusable: %s", exc.code)
             return SigningStore(store, None, exc.code)
         if signer is None:
+            if os.environ.get("NEXUS_ENV", "local") != "local":  # outside a developer machine: fail closed (D-35)
+                log.error("audit anchor signing key is not set: anchors are not written")
+                return SigningStore(store, None, "SIGNING_KEY_MISSING")
             log.warning("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE is not set: anchors are written UNSIGNED and verifiers "
                         "will reject them")
     return store if signer is None else SigningStore(store, signer)

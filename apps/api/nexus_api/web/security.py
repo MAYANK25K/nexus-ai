@@ -7,8 +7,11 @@ and Referrer-Policy same-origin, because with no-referrer browsers send `Origin:
 """
 import hashlib
 import hmac
+import logging
 import os
 import re
+import time
+import uuid
 from dataclasses import dataclass
 from urllib.parse import parse_qs
 
@@ -16,6 +19,9 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 from nexus_api.identity.sessions import SESSION_ABSOLUTE_HOURS
+from ops.logs import Safe, event
+
+log = logging.getLogger("nexus.web")
 
 SESSION_COOKIE = "__Host-nexus_session"  # __Host-: Secure, Path=/, no Domain, so no sibling site can set or read it
 CSRF_HEADER = "X-CSRF-Token"
@@ -127,6 +133,23 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         for name, value in (PAGE_HEADERS if page else SECURITY_HEADERS).items():
             response.headers[name] = value
         return response
+
+
+class RequestLog(BaseHTTPMiddleware):
+    """One log line per request (LOG-01): the route TEMPLATE, never the raw path, query, headers or body."""
+
+    async def dispatch(self, request, call_next):
+        request_id, started, status = uuid.uuid4(), time.monotonic(), 500
+        try:
+            response = await call_next(request)
+            status = response.status_code
+            response.headers["X-Request-ID"] = str(request_id)
+            return response
+        finally:
+            route = getattr(request.scope.get("route"), "path", None)
+            event(log, logging.INFO, "request", request_id=request_id, method=request.method,
+                  route=Safe(route) if route else "unmatched", status=status,
+                  duration_ms=int((time.monotonic() - started) * 1000))
 
 
 def _length_ok(value: str | None) -> bool:

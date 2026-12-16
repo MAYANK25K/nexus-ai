@@ -299,3 +299,22 @@ def test_trust_entry_is_public_only():
     s = new_signer()
     entry = s.trust_entry()
     assert set(entry) == {"fingerprint", "public_key"} and len(base64.b64decode(entry["public_key"])) == 32
+
+
+def test_without_a_signing_key_anchors_are_refused_outside_a_developer_machine(tmp_path, monkeypatch):
+    monkeypatch.delenv("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE", raising=False)
+    written = []
+
+    class Plain:
+        def write(self, record):
+            written.append(record)
+
+    monkeypatch.setenv("NEXUS_ENV", "local")
+    anchor.signing_store(Plain()).write({"n": 1})
+    assert written == [{"n": 1}]  # local development: written unsigned, with a warning
+    for env in ("ci", "staging", "production"):
+        monkeypatch.setenv("NEXUS_ENV", env)
+        with pytest.raises(anchor.AnchorWriteError) as failed:
+            anchor.signing_store(Plain()).write({"n": 2})
+        assert "SIGNING_KEY_MISSING" in str(failed.value)
+    assert len(written) == 1

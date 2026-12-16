@@ -86,7 +86,7 @@ def test_ai01_a_model_draft_naming_another_target_or_an_approval_is_refused_and_
                                                      "service": "orders-db", "risk": "LOW", "approve": True})]}))
     iid = report(s, INJECTION)
     r = post_investigate(s, iid)
-    assert (r.status_code, r.json()) == (400, {"code": "MODEL_OUTPUT_INVALID"})
+    assert (r.status_code, r.json()) == (502, {"code": "MODEL_OUTPUT_INVALID"})
     _, state, rec, *_ = run_row(iid)
     assert (state, rec) == ("ROUTED", None)
     assert s.op.send("POST", f"/incidents/{iid}/request-action").json() == {"code": "STATE_CONFLICT"}

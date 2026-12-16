@@ -177,7 +177,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Run NEXUS periodic jobs.")
     parser.add_argument("--once", action="store_true", help="run every job once and exit (1 if any failed)")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    from ops.logs import setup_logging
+    setup_logging()  # JSON lines without secrets or personal data (LOG-01)
     from db.conn import load_env
     from ops.alerts import AlertChannel
     load_env()
