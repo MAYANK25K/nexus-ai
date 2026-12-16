@@ -1,4 +1,5 @@
 """tools/demo.py: setting up .env must never change a value the owner set and never show a secret."""
+import ast
 import os
 import sys
 from pathlib import Path
@@ -78,3 +79,10 @@ def test_setup_goes_on_without_node_and_stops_on_a_failed_build(monkeypatch):
     Done.returncode = 1
     with pytest.raises(SystemExit):
         demo.build_portals()
+
+
+def test_no_module_is_imported_twice_in_the_demo_tools():
+    for name in ("demo.py", "seed_demo.py"):
+        tree = ast.parse((ROOT / "tools" / name).read_text(encoding="utf-8"))
+        imported = [alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names]
+        assert len(imported) == len(set(imported)), (name, imported)

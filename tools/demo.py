@@ -15,7 +15,6 @@ with a development or test database. To use another port, set NEXUS_DEMO_PORT be
 import os
 import secrets
 import shutil
-import shutil
 import subprocess  # nosec B404
 import sys
 from pathlib import Path
