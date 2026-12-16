@@ -8,6 +8,7 @@ import os
 import shutil
 import stat
 import sys
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +19,7 @@ from db.conn import connect, connect_admin, load_env
 from db.setup import run as run_setup
 from fake_alert_servers import FakeGitHub
 from ops import crypto
+from ops import pg as pg_module
 from ops.alerts import AlertChannel
 from ops.backup import check_backup_freshness, run_backup, write_backup
 from ops.pg import PgSettings
@@ -144,6 +146,24 @@ def test_ops06_failed_backup_alerts(gh, keys, tmp_path):
     with pytest.raises(FileNotFoundError):
         run_backup(bad, keys[1], tmp_path, AlertChannel(github_repo="o/r", github_token="t", github_api=gh.url))
     assert gh.issues and "Backup failed" in gh.issues[0]["title"]
+
+
+def test_ops06_a_backup_that_hangs_is_stopped_and_alerts(gh, keys, tmp_path, monkeypatch):
+    """The fake pg_dump starts a second program that keeps the pipe open, as `docker compose exec` does."""
+    sleeper = tmp_path / "sleeper.py"
+    sleeper.write_text("import time\ntime.sleep(30)\n")
+    if os.name == "nt":
+        (tmp_path / "pg_dump.bat").write_text(f'@"{sys.executable}" "{sleeper}"\n')
+    else:
+        (tmp_path / "pg_dump").write_text(f'#!/bin/sh\n"{sys.executable}" "{sleeper}"\necho end\n')
+        (tmp_path / "pg_dump").chmod(0o755)
+    monkeypatch.setattr(pg_module, "TIMEOUT_SECONDS", 1)
+    hangs = PgSettings("local", str(tmp_path), "127.0.0.1", "1", "u", "p", "d")
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="did not finish"):
+        run_backup(hangs, keys[1], tmp_path / "out", AlertChannel(github_repo="o/r", github_token="t", github_api=gh.url))
+    assert time.monotonic() - started < 15, "the helper program was not stopped"
+    assert "Backup failed" in gh.issues[0]["title"] and not (tmp_path / "out").exists()
 
 
 def test_ops07_writer_never_overwrites_and_file_is_read_only(tmp_path):
