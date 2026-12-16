@@ -2,15 +2,20 @@ import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { person, ROLE_NAMES } from './format'
 import type { Me } from './types'
 
-export function Top({ me, portal, onSignOut }: { me: Me; portal: string; onSignOut: () => void }) {
+export function Logo() {
+  return <span className="logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h7" /><circle cx="17" cy="12" r="5" /></svg>NEXUS</span>
+}
+
+export function Top({ me, onSignOut }: { me: Me; onSignOut: () => void }) {
+  const name = person(me.email)
+  const role = ROLE_NAMES[me.role]!
   return (
     <header className="top">
-      <a className="logo" href="/app/"><i aria-hidden="true">N</i>NEXUS</a>
-      <span className="portal">{portal}</span>
-      <span className="sp" />
-      {me.simulated && me.role !== 'EMPLOYEE' && <span className="sim">Simulated environment</span>}
-      <span className="me" title={me.email}>{person(me.email) === ROLE_NAMES[me.role] ? '' : `${person(me.email)}, `}{ROLE_NAMES[me.role]}</span>
-      <button type="button" className="link" onClick={onSignOut}>Sign out</button>
+      <a href="/app/" aria-label="NEXUS, start page"><Logo /></a>
+      <span className="org">{me.organisation}</span>
+      {me.simulated && me.role !== 'EMPLOYEE' && <span className="sim">Practice mode: restarts are simulated</span>}
+      <span className="who" title={me.email}><b>{name}</b>{name !== role && role}</span>
+      <button type="button" className="out" onClick={onSignOut}>Sign out</button>
     </header>
   )
 }
@@ -67,6 +72,6 @@ export function Modal({ title, onClose, busy, children }: {
 
 export function Loading({ error, retry }: { error: string; retry: () => void }) {
   return error
-    ? <div className="panel"><p role="alert">{error}</p><button type="button" className="btn small" onClick={retry}>Try again</button></div>
+    ? <div className="card"><p role="alert">{error}</p><button type="button" className="btn" onClick={retry}>Try again</button></div>
     : <p className="sub" role="status">Loading…</p>
 }

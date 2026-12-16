@@ -48,51 +48,51 @@ export default function Audit({ me }: { me: Me }) {
   const oldest = events[events.length - 1]?.seq ?? 1
 
   return (
-    <main className="split">
-      <div className="lpane">
-        <h1>The record</h1>
-        <p className="sub">Read only. Every event in {me.organisation}, newest first.</p>
-        <div className="filters">
-          <div><label htmlFor="find">Search in the loaded events</label>
-            <input id="find" className="field" type="search" placeholder="Person, event or id" value={search}
-              onChange={(e) => setSearch(e.target.value)} /></div>
-          <div><label htmlFor="proof">Proof</label>
-            <select id="proof" className="field" value={proof} disabled={!check} onChange={(e) => setProof(e.target.value)}>
-              <option value="">Any</option><option value="yes">Anchored</option><option value="no">Not yet anchored</option></select></div>
+    <main className="page">
+      <h1>Audit record</h1>
+      <p className="lead">Everything that happened in {me.organisation}, newest first. Nobody can edit it here.</p>
+      <section className="card trust" aria-labelledby="trust">
+        <div>
+          <h2 id="trust">Can this record be trusted?</h2>
+          {check ? <Verdict c={check} /> : <p>{busy ? 'Working…'
+            : 'A check recomputes every event in order and compares the result with signed copies kept outside the database. The check itself is recorded.'}</p>}
+          <Problem text={error} />
         </div>
-        <table className="tbl">
-          <thead><tr><th scope="col">Number</th><th scope="col">Time</th><th scope="col">Who</th>
-            <th scope="col">What happened</th><th scope="col">Proof</th></tr></thead>
-          <tbody>{shown.map((e) => (
-            <Fragment key={e.seq}>
-              <tr className={open === e.seq ? 'sel' : ''} onClick={() => setOpen(open === e.seq ? null : e.seq)}>
-                <td><button type="button" className="rowbtn" aria-expanded={open === e.seq}>{e.seq}</button></td>
-                <td className="mono">{when(e.at)}</td>
-                <td title={e.actor ?? undefined}>{e.actor ? person(e.actor) : e.actor_id ? 'Someone who has left' : 'NEXUS'}</td>
-                <td>{auditName(e.action)}</td>
-                <td>{!check ? <Pill tone="gry">Not checked</Pill> : broken.has(e.seq) ? <Pill tone="red">× Does not match</Pill>
-                  : anchored(e) ? <Pill tone="grn">✓ Anchored</Pill> : <Pill tone="amb">● Not yet anchored</Pill>}</td>
-              </tr>
-              {open === e.seq && <tr className="det"><td colSpan={5}><dl className="evt">
-                <dt>Code</dt><dd className="mono">{e.action}</dd>
-                {e.target_id && <><dt>About</dt><dd className="mono">{e.target_type} {e.target_id}</dd></>}
-                {Object.entries(e.payload).map(([k, v]) => (
-                  <Fragment key={k}><dt>{k}</dt><dd className="mono">{String(v)}</dd></Fragment>))}
-                <dt>Hash</dt><dd className="mono">{e.event_hash}</dd></dl></td></tr>}
-            </Fragment>))}</tbody>
-        </table>
-        <div className="foot">
-          <p>{text || proof ? `${shown.length} match in the ${events.length} loaded events.` : `Showing ${events.length} of ${total} events.`}</p>
-          {oldest > 1 && <button type="button" className="link" disabled={busy} onClick={() => void act(() => load(oldest))}>Load older events</button>}
-        </div>
-      </div>
-      <div className="rpane">
-        <h2>Can this be trusted?</h2>
-        {check ? <Verdict c={check} /> : <div className="empty">{busy ? 'Working…'
-          : 'A check recomputes every event in order and compares the result with signed copies kept outside the database. The check itself is recorded.'}</div>}
-        <Problem text={error} />
-        <button type="button" className={`btn ${check ? '' : 'pri'} gap`} disabled={busy} onClick={runCheck}>
+        <button type="button" className={`btn ${check ? '' : 'pri'}`} disabled={busy} onClick={runCheck}>
           {check ? 'Run a new check' : 'Check it now'}</button>
+      </section>
+      <div className="filters">
+        <div><label htmlFor="find">Search in the loaded events</label>
+          <input id="find" className="field" type="search" placeholder="Person, event or id" value={search}
+            onChange={(e) => setSearch(e.target.value)} /></div>
+        <div><label htmlFor="proof">Proof</label>
+          <select id="proof" className="field" value={proof} disabled={!check} onChange={(e) => setProof(e.target.value)}>
+            <option value="">Any</option><option value="yes">Anchored</option><option value="no">Not yet anchored</option></select></div>
+      </div>
+      <table className="tbl">
+        <thead><tr><th scope="col">Number</th><th scope="col">Time</th><th scope="col">Who</th>
+          <th scope="col">What happened</th><th scope="col">Proof</th></tr></thead>
+        <tbody>{shown.map((e) => (
+          <Fragment key={e.seq}>
+            <tr data-row onClick={() => setOpen(open === e.seq ? null : e.seq)}>
+              <td><button type="button" className="rowbtn" aria-expanded={open === e.seq}>{e.seq}</button></td>
+              <td><time dateTime={e.at}>{when(e.at)}</time></td>
+              <td title={e.actor ?? undefined}>{e.actor ? person(e.actor) : e.actor_id ? 'Someone who has left' : 'NEXUS'}</td>
+              <td>{auditName(e.action)}</td>
+              <td>{!check ? <Pill tone="gry">Not checked</Pill> : broken.has(e.seq) ? <Pill tone="red">× Does not match</Pill>
+                : anchored(e) ? <Pill tone="grn">✓ Anchored</Pill> : <Pill tone="amb">● Not yet anchored</Pill>}</td>
+            </tr>
+            {open === e.seq && <tr className="det"><td colSpan={5}><dl className="evt">
+              <dt>Code</dt><dd className="mono">{e.action}</dd>
+              {e.target_id && <><dt>About</dt><dd className="mono">{e.target_type} {e.target_id}</dd></>}
+              {Object.entries(e.payload).map(([k, v]) => (
+                <Fragment key={k}><dt>{k}</dt><dd className="mono">{String(v)}</dd></Fragment>))}
+              <dt>Hash</dt><dd className="mono">{e.event_hash}</dd></dl></td></tr>}
+          </Fragment>))}</tbody>
+      </table>
+      <div className="foot">
+        <p>{text || proof ? `${shown.length} match in the ${events.length} loaded events.` : `Showing ${events.length} of ${total} events.`}</p>
+        {oldest > 1 && <button type="button" className="btn" disabled={busy} onClick={() => void act(() => load(oldest))}>Load older events</button>}
       </div>
     </main>
   )
@@ -104,15 +104,15 @@ function Verdict({ c }: { c: AuditCheck }) {
   return (
     <div role="status">
       <p className="sub">Checked {when(c.checked_at)}, {c.events} events.</p>
-      <div className={`card-d ${kind}`}>
-        <span className="ic" aria-hidden="true">{kind === 'ok' ? '✓' : kind === 'bad' ? '×' : '!'}</span>
+      <div className={`verdict ${kind}`}>
+        <i aria-hidden="true">{kind === 'ok' ? '✓' : kind === 'bad' ? '×' : '!'}</i>
         <span><b>{kind === 'ok' ? 'Record verified' : kind === 'bad' ? 'The record was changed' : 'No complete outside proof'}</b>
           {kind === 'ok' ? 'No missing, changed or reordered events' : kind === 'bad'
             ? `${c.finding_count} ${c.finding_count === 1 ? 'problem' : 'problems'} found. Keep this database as it is and tell your security contact.`
             : 'The events fit together, but this was checked inside NEXUS only'}</span>
       </div>
       {!c.chain_ok && <ul className="plain mono">{c.findings.map((f, n) => <li key={n}>Event {f.seq}: {f.code}</li>)}</ul>}
-      <dl className="kv">
+      <dl className="answers">
         {outside ? <>
           <dt>Anchored to</dt><dd>Event {c.last_anchored_seq}, signed {when(c.last_anchor_at)}</dd>
           <dt>Not yet</dt><dd className={c.unanchored_events ? 'warn' : ''}>{c.unanchored_events
@@ -122,7 +122,7 @@ function Verdict({ c }: { c: AuditCheck }) {
         {c.key_fingerprints.map((k) => (
           <Fragment key={k}><dt>Key to trust</dt><dd className="mono">{k.slice(0, 32).toUpperCase().match(/.{4}/g)!.join(' ')}</dd></Fragment>))}
       </dl>
-      {c.key_fingerprints.length > 0 && <p className="cap-d">Compare this with the key written down outside NEXUS. Do not trust it
+      {c.key_fingerprints.length > 0 && <p className="sub">Compare this with the key written down outside NEXUS. Do not trust it
         only because it is shown here.</p>}
     </div>
   )

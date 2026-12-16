@@ -48,15 +48,15 @@ export function App() {
   const name = me ? PORTALS[me.role][0] : 'Sign in'
   useEffect(() => { document.title = `${name} · NEXUS` }, [name])
 
-  if (!ready) return <main className="wrap"><p className="sub" role="status">Loading…</p></main>
-  if (error) return <main className="wrap"><Loading error={error} retry={load} /></main>
+  if (!ready) return <main className="page"><p className="sub" role="status">Loading…</p></main>
+  if (error) return <main className="page"><Loading error={error} retry={load} /></main>
   // Employees need no code for their own requests. Everyone else confirms one before the portal opens.
   if (!me || (me.role !== 'EMPLOYEE' && !me.mfa_verified)) return <SignIn me={me} onDone={load} onSignOut={signOut} />
   const Portal = PORTALS[me.role][1]
   return (
     <>
-      <Top me={me} portal={name} onSignOut={signOut} />
-      <Suspense fallback={<main className="wrap"><p className="sub" role="status">Loading…</p></main>}>
+      <Top me={me} onSignOut={signOut} />
+      <Suspense fallback={<main className="page"><p className="sub" role="status">Loading…</p></main>}>
         <Portal me={me} />
       </Suspense>
     </>

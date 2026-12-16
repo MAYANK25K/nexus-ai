@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { call, whenSignedOut } from './api'
 import { App } from './App'
-import { split } from './portals/Help'
+import Help, { split } from './portals/Help'
 import Approvals from './portals/Approvals'
 import Audit from './portals/Audit'
 import Operations from './portals/Operations'
@@ -128,9 +128,43 @@ test('web-02: text from people and documents is shown as text', async () => {
   serve(detail({ title: bad, description: bad, sources: [{ id: 's', title: bad, text: bad }] }))
   const user = userEvent.setup()
   const { container } = render(<Approvals />)
-  await user.click(await screen.findByRole('button', { name: 'Why we think so' }))
+  await user.click(await screen.findByText('Why a restart is suggested'))
   expect(container.querySelectorAll('img, script')).toHaveLength(0)
   expect(container.textContent!.split(bad).length).toBeGreaterThan(4)
+})
+
+test('on a phone nothing is opened, and so nothing is recorded as read, before someone chooses it', async () => {
+  serve(detail())
+  vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
+  const user = userEvent.setup()
+  for (const Portal of [Approvals, Operations]) {
+    sent = []
+    window.history.replaceState(null, '', '/app/')
+    render(<Portal />)
+    const row = await screen.findByRole('button', { name: /Checkout fails/ })
+    expect(sent.map((s) => s.path)).toEqual(['/incidents'])
+    await user.click(row)
+    await screen.findByRole('list', { name: 'Where it is now' })
+    expect(sent.map((s) => s.path)).toContain(`/incidents/${ID}/detail`)
+    cleanup()
+  }
+})
+
+test('the line marks one place: where the problem is now, or where it stopped', async () => {
+  for (const [state, here, name] of [['INVESTIGATED', 'now', 'Approval'], ['AWAITING_APPROVAL', 'now', 'Approval'], ['EXECUTING', 'now', 'Restart'],
+    ['REJECTED', 'bad', 'Approval'], ['EXPIRED', 'bad', 'Approval'], ['UNKNOWN', 'bad', 'Restart'], ['FAILED', 'bad', 'Healthy']] as const) {
+    serve(detail({ state }))
+    render(<Operations />)
+    const line = await screen.findByRole('list', { name: 'Where it is now' })
+    const marked = line.querySelectorAll('.now, .bad')
+    expect(marked).toHaveLength(1)
+    expect(marked[0]!.className).toBe(here)
+    expect(marked[0]!.querySelector('b')!.textContent).toBe(name)
+    cleanup()
+  }
+  serve(detail({ state: 'VERIFIED' }))
+  render(<Operations />)
+  expect((await screen.findByRole('list', { name: 'Where it is now' })).querySelectorAll('.done')).toHaveLength(5)
 })
 
 // ---- session --------------------------------------------------------------------------------------------------
@@ -225,6 +259,18 @@ test('a changed record is never shown as anchored', async () => {
   expect(screen.getByText('The record was changed')).toBeTruthy()
   expect(screen.queryByText('✓ Anchored')).toBeNull()
   expect(screen.getByText('× Does not match')).toBeTruthy()
+})
+
+test('an employee is not told that IT is looking before anyone has', async () => {
+  window.history.replaceState(null, '', `/app/incident/${ID}`)
+  const mine = { incident_id: ID, title: 'Checkout fails', description: '', incident_status: 'OPEN', created_at: ago(), timeline: [] }
+  for (const [state, head] of [['REPORTED', 'Sent to IT'], ['INVESTIGATED', 'IT is looking at this'], ['VERIFIED', 'This is fixed']]) {
+    answers['GET /incidents'] = { everyone: false, incidents: [{ ...mine, state, updated_at: ago() }] }
+    answers[`GET /incidents/${ID}/detail`] = { ...mine, state }
+    render(<Help me={me('EMPLOYEE')} />)
+    expect(await screen.findByRole('heading', { name: head })).toBeTruthy()
+    cleanup()
+  }
 })
 
 // ---- help -----------------------------------------------------------------------------------------------------
