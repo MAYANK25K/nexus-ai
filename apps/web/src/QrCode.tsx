@@ -1,6 +1,7 @@
 import qrcode from 'qrcode-generator'
 
-/** Drawn here as plain shapes: the setup key never leaves the browser and never becomes an image address. */
+/** Draws the code as plain shapes in the page. The setup key never leaves the browser and is never put into an image
+ *  address, where it could end up in a log. */
 export function QrCode({ text }: { text: string }) {
   const qr = qrcode(0, 'M')
   qr.addData(text)

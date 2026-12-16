@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { call, explain } from '../api'
 import { person, ROLE_NAMES, when } from '../format'
-import { useLoad } from '../hooks'
+import { useLoad, useOneAtATime } from '../hooks'
 import type { Me, Person, Role } from '../types'
 import { CodeInput, Loading, Modal, Note, Pill, Problem } from '../ui'
 
@@ -33,7 +33,7 @@ export default function Admin({ me }: { me: Me }) {
       {!data ? <Loading error={error} retry={reload} /> : <>
         <table className="tbl">
           <thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Sign-in code</th>
-            <th scope="col">Status</th><td></td></tr></thead>
+            <th scope="col">Status</th><th scope="col"><span className="sr">Actions</span></th></tr></thead>
           <tbody>{shown.map((p) => (
             <tr key={p.user_id}>
               <td><b>{person(p.email)}</b><small>{p.email}</small></td>
@@ -62,8 +62,8 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
   const [done, setDone] = useState('')
   const name = person(p.email)
 
-  const run = async (work: () => Promise<string>) => {
-    if (busy) return
+  const once = useOneAtATime()
+  const run = (work: () => Promise<string>) => once(async () => {
     setBusy(true)
     setError('')
     setDone('')
@@ -76,7 +76,7 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
     setCode('')
     await onChanged()
     setBusy(false)
-  }
+  })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     void run(async () => {

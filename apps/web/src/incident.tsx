@@ -1,13 +1,14 @@
-// Pieces that the portals share: the list on the left, the line that shows who has the problem now, and the decision.
+// What the portals have in common: the list on the left, the line that shows who has the problem now, the facts
+// next to it and the approve or reject step.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { call, explain } from './api'
 import { environment, EVENT_NAMES, left, person, risk, SERVICE_STATE, STATE_NAMES, time, when } from './format'
-import { mayAskAgain } from './hooks'
+import { mayAskAgain, useOneAtATime } from './hooks'
 import type { Approval, Detail, Incident, State } from './types'
 import { CodeInput, Modal, Pill, Problem, riskTone } from './ui'
 
-/** An open incident asks only for the small state answer while something is waiting or running. Opening the full one is
- *  recorded in the audit log (runbook text is read), so it is loaded again only when the state has changed. */
+/** While an incident waits for an answer or is running, ask only for its small state answer every 3 seconds. Loading
+ *  the full incident is written to the audit log (the runbook text is read), so that happens only on a change. */
 export function useFollow(detail: Detail | null, reload: () => Promise<void>) {
   const id = detail?.incident_id
   const state = detail?.state
@@ -26,7 +27,7 @@ export function useFollow(detail: Detail | null, reload: () => Promise<void>) {
   }, [id, state])
 }
 
-// ---- the list ---------------------------------------------------------------------------------------------------
+// The list
 export interface Group { name: string; items: Incident[]; turn?: boolean; empty?: string }
 
 const TONE: Partial<Record<State, 'red' | 'amb' | 'grn' | 'blue'>> = {
@@ -34,7 +35,7 @@ const TONE: Partial<Record<State, 'red' | 'amb' | 'grn' | 'blue'>> = {
   EXPIRED: 'red', STOPPED: 'red',
 }
 
-/** Every portal opens the same way: your work on the left, in the order it needs you. */
+/** The list on the left of every portal. The groups come in the order in which they need the person. */
 export function Inbox({ title, groups, open, onOpen, now, name, status, top }: {
   title: string; groups: Group[]; open: string | null; onOpen: (id: string) => void; now: number
   name: (i: Incident) => [string, string]; status?: (i: Incident) => string; top?: ReactNode
@@ -56,7 +57,7 @@ function Section({ g, open, onOpen, now, name, status }: {
   name: (i: Incident) => [string, string]; status?: (i: Incident) => string
 }) {
   const [all, setAll] = useState(false)
-  // the open one is always in the list, also when it is an old one
+  // The open incident stays in the list even when it is old and would be cut off.
   const shown = all ? g.items : g.items.filter((i, n) => n < FEW || i.incident_id === open)
   return (
     <section>
@@ -86,16 +87,20 @@ export function Back({ onBack }: { onBack: () => void }) {
   return <button type="button" className="link back" onClick={onBack}>← Back to the list</button>
 }
 
-// ---- the line ---------------------------------------------------------------------------------------------------
+// The line
 export interface Stop { name: string; sub: string; kind: 'done' | 'now' | 'bad' | 'todo' }
 
-/** One problem goes from hand to hand. Yellow always means: it is here now. */
+// The colour and the tick or cross on a stop are only for the eyes, so a screen reader gets the same news as words.
+const SPOKEN: Record<Stop['kind'], string> = { done: 'Done. ', bad: 'Stopped here. ', now: '', todo: 'Not reached yet. ' }
+
+/** One problem passes from hand to hand. The yellow stop is where it is right now. */
 export function Line({ stops, label }: { stops: Stop[]; label: string }) {
   return (
     <ol className="line" aria-label={label}>
       {stops.map((s) => (
         <li key={s.name} className={s.kind} aria-current={s.kind === 'now' ? 'step' : undefined}>
           <i aria-hidden="true">{s.kind === 'done' ? '✓' : s.kind === 'bad' ? '×' : ''}</i>
+          {SPOKEN[s.kind] && <span className="sr">{SPOKEN[s.kind]}</span>}
           <b>{s.name}</b><span>{s.sub}</span>
         </li>
       ))}
@@ -103,7 +108,7 @@ export function Line({ stops, label }: { stops: Stop[]; label: string }) {
   )
 }
 
-/** Where each state stands: the number of the stop that has it now, and whether it stopped there. */
+/** For each state: which stop on the line has the problem, and whether it ended there. Stops count from 0. */
 const AT: Record<State, [number, boolean]> = {
   REPORTED: [1, false], ROUTED: [1, false], STOPPED: [1, true], INVESTIGATED: [2, false], AWAITING_APPROVAL: [2, false],
   REJECTED: [2, true], EXPIRED: [2, true], EXECUTING: [3, false], UNKNOWN: [3, true], FAILED: [4, true], VERIFIED: [5, false],
@@ -114,12 +119,14 @@ export function Handoff({ d, now }: { d: Detail; now: number }) {
   const a = d.approval
   const s = d.state
   const [here, bad] = AT[s]
-  const ended = !!d.recommendation && d.recommendation !== 'RESTART' // checked, and nothing to approve
+  const ended = !!d.recommendation && d.recommendation !== 'RESTART' // it was checked and there is nothing to approve
   const names: [string, string][] = [
     ['Report', `${person(d.reporter)}, ${when(d.created_at, now)}`],
     ['Check', here > 1 ? `NEXUS, ${at('WORKFLOW_INVESTIGATED')}` : bad ? 'Stopped by a limit' : 'IT chooses the service'],
     ['Approval', a?.decided_at ? `${person(a.decided_by)} said ${s === 'REJECTED' ? 'no' : 'yes'}, ${time(a.decided_at)}`
-      : s === 'EXPIRED' ? 'Nobody answered in time' : a ? `${left(a.expires_at, now)} left to answer` : 'Not asked yet'],
+      : s === 'EXPIRED' ? 'Nobody answered in time'
+      : a ? (new Date(a.expires_at).getTime() <= now ? 'Time to answer ran out' : `${left(a.expires_at, now)} left to answer`)
+      : 'Not asked yet'],
     ['Restart', s === 'UNKNOWN' ? 'No clear answer' : here === 3 ? 'Running now' : here > 3 ? `NEXUS, ${at('EXECUTION_STARTED')}` : 'Once, by NEXUS'],
     ['Healthy', s === 'FAILED' ? 'It is not healthy' : here > 4 ? `NEXUS, ${at('WORKFLOW_VERIFIED')}` : 'Checked again'],
   ]
@@ -128,10 +135,10 @@ export function Handoff({ d, now }: { d: Detail; now: number }) {
   return <Line stops={stops} label="Where it is now" />
 }
 
-// ---- facts and evidence -----------------------------------------------------------------------------------------
+// Facts and evidence
 export const observed = (d: Detail) => (SERVICE_STATE[d.observed_state ?? 'UNKNOWN'] ?? 'in an unknown state').toLowerCase()
 
-/** The side column. What people said and what was measured are kept apart. No numbers that nobody measured. */
+/** The side column. What people said and what was measured are kept apart. Nothing unmeasured is shown as a number. */
 export function Facts({ d }: { d: Detail }) {
   const state = d.state === 'VERIFIED' ? 'RUNNING' : d.observed_state
   return (
@@ -154,7 +161,7 @@ export function Facts({ d }: { d: Detail }) {
   )
 }
 
-/** Details on demand: closed until someone wants them, or open when they carry a warning. */
+/** A section that stays closed until someone opens it, or opens by itself when it holds a warning. */
 export function Fold({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) {
   return <details className="fold" open={open}><summary>{title}</summary><div>{children}</div></details>
 }
@@ -183,9 +190,10 @@ export function Sources({ d }: { d: Detail }) {
 export const actionLine = (a: Approval) =>
   `${a.action.tool} · ${a.action.args.service ?? ''} · ${environment(a.action.environment).toLowerCase()}`
 
+// The first half of the hash in groups of 8, so a person can compare it by eye.
 const grouped = (hash: string) => hash.slice(0, 32).toUpperCase().match(/.{8}/g)!.join(' ')
 
-// ---- deciding ---------------------------------------------------------------------------------------------------
+// Deciding
 const BLOCKED: Record<string, string> = {
   FORBIDDEN: 'Another role decides this one.',
   SELF_APPROVAL: 'You asked for this, so another person must decide.',
@@ -193,7 +201,7 @@ const BLOCKED: Record<string, string> = {
   NOT_PENDING: 'This was already decided.',
 }
 
-/** One question, what each answer leads to, two buttons. */
+/** The question, what each answer leads to, and the two buttons. */
 export function Decision({ d, now, onDecide }: {
   d: Detail; now: number; onDecide: (kind: 'approve' | 'reject') => void
 }) {
@@ -219,8 +227,8 @@ export function Decision({ d, now, onDecide }: {
   )
 }
 
-/** The exact action, then the code. The code is checked first; only then is the decision sent, with the hash of what is
- *  on this screen, so a changed action is refused by the server. */
+/** Shows the exact action and asks for the sign-in code. The code is checked first, and only then is the decision sent
+ *  together with the hash of the action on this screen, so the server refuses it if the action has changed since. */
 export function DecideModal({ d, approve, onClose, onDone }: {
   d: Detail; approve: boolean; onClose: () => void; onDone: () => Promise<void>
 }) {
@@ -230,11 +238,12 @@ export function DecideModal({ d, approve, onClose, onDone }: {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const name = a.action.args.service ?? a.action.tool
-  const send = async () => {
-    if (busy) return
+  const once = useOneAtATime()
+  const send = () => once(async () => {
     setBusy(true)
     setError('')
     try {
+      // A used code cannot be used again, so after any failure the field is emptied and a new code is needed.
       await call('POST', '/auth/mfa/verify', { code })
       await call('POST', `/incidents/${d.incident_id}/decision`, { approve, action_hash: a.action_hash })
     } catch (e) {
@@ -245,7 +254,7 @@ export function DecideModal({ d, approve, onClose, onDone }: {
     }
     await onDone()
     onClose()
-  }
+  })
   return (
     <Modal title={approve ? `Approve: restart ${name}` : `Reject: restart ${name}`} onClose={onClose} busy={busy}>
       <form onSubmit={(e) => { e.preventDefault(); void send() }}>
@@ -268,7 +277,7 @@ export function DecideModal({ d, approve, onClose, onDone }: {
   )
 }
 
-/** The result of a request, in one sentence each. The same words for everyone who may see it. */
+/** The result of a request in a few plain words, the same for everyone who may see it. */
 export function Outcome({ d }: { d: Detail }) {
   const a = d.approval
   const text: Partial<Record<State, ['grn' | 'amb' | 'red' | 'blue', string, string]>> = {

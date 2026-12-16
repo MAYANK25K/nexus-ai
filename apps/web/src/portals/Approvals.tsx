@@ -43,6 +43,7 @@ function Request({ id, now, pin, back, refresh }: {
   if (!a) return <><Back onBack={back} /><h1>{d.title}</h1><p>There is no request to decide here.</p></>
   const name = a.action.args.service ?? a.action.tool
   const waiting = d.state === 'AWAITING_APPROVAL'
+  // Safety checks shown to the manager. Each one is worked out from what the server sent, nothing is assumed.
   const checks: [string, boolean][] = [
     [`Asked by ${person(a.requested_by)}, not by you`, a.blocked_by !== 'SELF_APPROVAL'],
     ['The action is locked: if one detail changes, your approval is refused', a.action_hash.length === 64],

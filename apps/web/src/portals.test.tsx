@@ -1,15 +1,17 @@
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { call, whenSignedOut } from './api'
+import { call, explain, whenSignedOut } from './api'
 import { App } from './App'
+import { useLoad } from './hooks'
 import Help, { split } from './portals/Help'
 import Approvals from './portals/Approvals'
+import Admin from './portals/Admin'
 import Audit from './portals/Audit'
 import Operations from './portals/Operations'
 import type { AuditCheck, Detail, Me } from './types'
 
-// jsdom has no modal dialogs; a closed one cannot take the focus, so open it as a browser would
+// The test browser (jsdom) has no modal dialogs and a closed dialog cannot take focus, so open it like a browser.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true }
 HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false }
 
@@ -67,7 +69,7 @@ function serve(d: Detail) {
 }
 const posts = () => sent.filter((s) => s.method !== 'GET').map((s) => s.path)
 
-// ---- approving ------------------------------------------------------------------------------------------------
+// Approving
 test('approving needs the tick and a code, checks the code first and sends the hash on the screen', async () => {
   serve(detail())
   answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'token-2' }
@@ -88,6 +90,26 @@ test('approving needs the tick and a code, checks the code first and sends the h
   const decision = sent.find((s) => s.path.endsWith('/decision'))!
   expect(decision.body).toEqual({ approve: true, action_hash: HASH })
   expect(decision.csrf).toBe('token-2')
+})
+
+test('pressing Approve twice sends one decision', async () => {
+  serve(detail())
+  answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'token-2' }
+  answers[`POST /incidents/${ID}/decision`] = {}
+  const user = userEvent.setup()
+  render(<Approvals />)
+  await user.click(await screen.findByRole('button', { name: 'Approve restart' }))
+  const box = screen.getByRole('dialog', { hidden: true })
+  await user.type(within(box).getByLabelText('Your sign-in code'), '123456')
+  await user.click(within(box).getByRole('checkbox', { hidden: true }))
+  const form = box.querySelector('form')!
+  await act(async () => {
+    // two submits in the same moment, as a keyboard repeat or a very fast double click would send
+    form.requestSubmit()
+    form.requestSubmit()
+  })
+  await waitFor(() => expect(posts()).toContain(`/incidents/${ID}/decision`))
+  expect(posts()).toEqual(['/auth/mfa/verify', `/incidents/${ID}/decision`])
 })
 
 test('a wrong code sends no decision and says so', async () => {
@@ -114,6 +136,30 @@ test('a request you may not decide, or that ran out of time, cannot be pressed',
   render(<Approvals />)
   expect(await screen.findByRole('button', { name: 'Approve restart' })).toHaveProperty('disabled', true)
   expect(screen.getByRole('button', { name: 'Reject' })).toHaveProperty('disabled', true)
+})
+
+test('a request that ran out of time while the page was open never says "Expired left to answer"', async () => {
+  const d = detail()
+  serve({ ...d, approval: { ...d.approval!, expires_at: ago(), can_decide: false } })
+  render(<Operations />)
+  await screen.findByText(/The time to answer has run out/)
+  const line = screen.getByRole('list', { name: 'Where it is now' })
+  expect(line.textContent).toContain('Time to answer ran out')
+  expect(document.body.textContent).not.toMatch(/Expired (left|to answer)/)
+})
+
+test('a slow old answer never replaces a newer one', async () => {
+  const later: ((r: Response) => void)[] = []
+  vi.stubGlobal('fetch', () => new Promise<Response>((resolve) => { later.push(resolve) }))
+  const answer = (value: string) => new Response(JSON.stringify({ value }), { headers: { 'content-type': 'application/json' } })
+  const { result } = renderHook(() => useLoad<{ value: string }>('/news'))
+  await waitFor(() => expect(later).toHaveLength(1))
+  void act(() => { void result.current.reload() })
+  await waitFor(() => expect(later).toHaveLength(2))
+  await act(async () => { later[1]!(answer('new')) })
+  await waitFor(() => expect(result.current.data?.value).toBe('new'))
+  await act(async () => { later[0]!(answer('old')) })
+  expect(result.current.data?.value).toBe('new')
 })
 
 test('an unknown result offers no way to run it again', async () => {
@@ -160,6 +206,9 @@ test('the line marks one place: where the problem is now, or where it stopped', 
     expect(marked).toHaveLength(1)
     expect(marked[0]!.className).toBe(here)
     expect(marked[0]!.querySelector('b')!.textContent).toBe(name)
+    // the same news for a screen reader, which cannot see the colour
+    expect(line.querySelectorAll('.done .sr, .todo .sr, .bad .sr').length).toBe(line.querySelectorAll('li:not(.now)').length)
+    if (here === 'bad') expect(marked[0]!.textContent).toContain('Stopped here')
     cleanup()
   }
   serve(detail({ state: 'VERIFIED' }))
@@ -167,7 +216,7 @@ test('the line marks one place: where the problem is now, or where it stopped', 
   expect((await screen.findByRole('list', { name: 'Where it is now' })).querySelectorAll('.done')).toHaveLength(5)
 })
 
-// ---- session --------------------------------------------------------------------------------------------------
+// Session
 test('a change is never sent twice, a read is tried once more with the new session', async () => {
   const out = vi.fn()
   whenSignedOut(out)
@@ -182,6 +231,56 @@ test('a change is never sent twice, a read is tried once more with the new sessi
   expect(out).toHaveBeenCalledTimes(1)
 })
 
+test('an error page from a proxy is a server problem, not a mistake in the form', async () => {
+  vi.stubGlobal('fetch', async () => new Response('<html>Bad gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }))
+  const wrong = await call('POST', '/x', {}).catch((e) => e)
+  expect(wrong).toMatchObject({ code: 'SERVER_ERROR', status: 502 })
+  expect(explain(wrong)).toContain('server had a problem')
+  // a body that says it is JSON but is empty must not become an unexplained crash either
+  vi.stubGlobal('fetch', async () => new Response('', { status: 400, headers: { 'content-type': 'application/json' } }))
+  expect(await call('POST', '/x', {}).catch((e) => e)).toMatchObject({ code: 'INPUT_INVALID', status: 400 })
+})
+
+test('nothing of the last session is kept: the CSRF token goes when the session ends or the person signs out', async () => {
+  const lastToken = () => sent.filter((s) => s.method !== 'GET').at(-1)!.csrf
+  answers['POST /login'] = { csrf_token: 'old-token' }
+  answers['POST /x'] = reply(401, { code: 'SESSION_INVALID' })
+  answers['POST /y'] = {}
+  await call('POST', '/login', {})
+  await call('POST', '/y', {})
+  expect(lastToken()).toBe('old-token')
+  await call('POST', '/x', {}).catch(() => {})
+  await call('POST', '/y', {})
+  expect(lastToken()).toBeUndefined()
+
+  await call('POST', '/login', {})
+  answers['GET /me'] = me('EMPLOYEE')
+  answers['GET /incidents'] = { incidents: [], everyone: false }
+  answers['POST /auth/logout'] = {}
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+  await screen.findByRole('heading', { name: 'Sign in' })
+  await call('POST', '/y', {})
+  expect(lastToken()).toBeUndefined()
+})
+
+test('when the session ends under an open page, the person is told why; a visit without a session is not', async () => {
+  answers['GET /me'] = reply(401, { code: 'SESSION_INVALID' })
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Sign in' })
+  expect(screen.queryByText(/session ended/)).toBeNull()
+  cleanup()
+  answers['GET /me'] = me('EMPLOYEE')
+  answers['GET /incidents'] = { incidents: [], everyone: false }
+  answers['POST /x'] = reply(401, { code: 'SESSION_INVALID' })
+  render(<App />)
+  await screen.findByText('No open requests')
+  await act(async () => { await call('POST', '/x', {}).catch(() => {}) })
+  await screen.findByRole('heading', { name: 'Sign in' })
+  expect(screen.getByText(/session ended/)).toBeTruthy()
+})
+
 test('a manager sees no portal before the sign-in code, an employee needs none', async () => {
   answers['GET /me'] = me('MANAGER', { mfa_verified: false })
   render(<App />)
@@ -192,6 +291,55 @@ test('a manager sees no portal before the sign-in code, an employee needs none',
   answers['GET /incidents'] = { incidents: [], everyone: false }
   render(<App />)
   expect(await screen.findByRole('heading', { name: 'How can we help, Mina?' })).toBeTruthy()
+})
+
+// Recovery codes
+const SPARE = 'ABCDE-FGHIJ-KLMNO-PQRST'
+async function lostPhone() {
+  answers['GET /me'] = me('MANAGER', { mfa_verified: false })
+  const user = userEvent.setup()
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Your sign-in code' })
+  await user.click(screen.getByRole('button', { name: 'Lost your phone? Use a recovery code' }))
+  await screen.findByRole('heading', { name: 'Use a recovery code' })
+  return user
+}
+
+test('a recovery code signs in, and the next step is the setup of a new phone', async () => {
+  const user = await lostPhone()
+  const go = screen.getByRole('button', { name: 'Continue' })
+  await user.type(screen.getByLabelText('Recovery code'), 'ABCDE-FGHIJ')
+  expect(go).toHaveProperty('disabled', true)
+  await user.type(screen.getByLabelText('Recovery code'), '-KLMNO-PQRST')
+  expect(go).toHaveProperty('disabled', false)
+  // the server has revoked the phone, so the page now sees an account without one
+  answers['POST /auth/mfa/recovery'] = () => {
+    answers['GET /me'] = me('MANAGER', { mfa_verified: false, mfa_enrolled: false })
+    return { mfa_verified: false, csrf_token: 'token-9' }
+  }
+  await user.click(go)
+  await screen.findByRole('heading', { name: 'Set up your sign-in code' })
+  const call1 = sent.find((s) => s.path === '/auth/mfa/recovery')!
+  expect(call1.method).toBe('POST')
+  expect(call1.body).toEqual({ code: SPARE })
+})
+
+test('a wrong recovery code gets a plain message and nothing else happens', async () => {
+  const user = await lostPhone()
+  answers['POST /auth/mfa/recovery'] = reply(401, { code: 'MFA_INVALID' })
+  await user.type(screen.getByLabelText('Recovery code'), SPARE)
+  await user.click(screen.getByRole('button', { name: 'Continue' }))
+  const alert = await screen.findByText(/recovery code is not right/)
+  expect(alert.textContent).not.toContain('Wait for the next code')
+  expect(screen.getByRole('heading', { name: 'Use a recovery code' })).toBeTruthy()
+  expect(posts()).toEqual(['/auth/mfa/recovery'])
+})
+
+test('from the recovery code a person can go back to the 6-digit code', async () => {
+  const user = await lostPhone()
+  await user.click(screen.getByRole('button', { name: 'Back to the 6-digit code' }))
+  expect(await screen.findByRole('heading', { name: 'Your sign-in code' })).toBeTruthy()
+  expect(screen.queryByLabelText('Recovery code')).toBeNull()
 })
 
 test('nothing secret is kept in browser storage', async () => {
@@ -223,7 +371,32 @@ test('a page left alone stops asking, so the server can sign the person out', as
   }
 })
 
-// ---- audit ----------------------------------------------------------------------------------------------------
+// Admin
+test('changing a role asks for the code first, then the password, then changes the role; every column has a name', async () => {
+  const person = (id: string, email: string, role: string, you = false) => ({
+    user_id: id, email, role, status: 'active', mfa: true, reset_id: null, reset_effective_at: null, you })
+  answers['GET /admin/users'] = { users: [person('a', 'nina@example.test', 'ORG_ADMIN', true), person('b', 'omar@example.test', 'MANAGER')] }
+  answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'fresh' }
+  answers['POST /auth/reauth'] = {}
+  answers['PUT /admin/users/b/role'] = {}
+  const user = userEvent.setup()
+  render(<Admin me={me('ORG_ADMIN')} />)
+  expect(await screen.findByRole('columnheader', { name: 'Actions' })).toBeTruthy()
+  expect(screen.getAllByRole('columnheader')).toHaveLength(5)
+  await user.click(screen.getByRole('button', { name: 'Change omar@example.test' }))
+  const box = screen.getByRole('dialog', { hidden: true })
+  await user.click(within(box).getByRole('button', { name: 'Change role', hidden: true }))
+  await user.selectOptions(within(box).getByLabelText('New role'), 'AUDITOR')
+  await user.type(within(box).getByLabelText('Your password'), 'a long password')
+  await user.type(within(box).getByLabelText('Your sign-in code'), '123456')
+  await user.click(within(box).getByRole('button', { name: 'Change role to Auditor', hidden: true }))
+  await waitFor(() => expect(posts()).toEqual(['/auth/mfa/verify', '/auth/reauth', '/admin/users/b/role']))
+  expect(sent.find((s) => s.path === '/admin/users/b/role')!.body).toEqual({ role: 'AUDITOR' })
+  expect(sent.find((s) => s.path === '/admin/users/b/role')!.csrf).toBe('fresh')
+  await within(box).findByText(/now Auditor and was signed out everywhere/, {}, { timeout: 2000 })
+})
+
+// Audit
 const check = (more: Partial<AuditCheck>): AuditCheck => ({
   checked_at: ago(), events: 2, chain_ok: true, anchors: 'OK', findings: [], finding_count: 0, last_anchored_seq: 1,
   unanchored_events: 1, last_anchor_at: ago(), rejected_anchors: 0, key_fingerprints: ['ab'.repeat(32)], ...more,
@@ -243,6 +416,7 @@ async function audited(c: AuditCheck) {
 test('the audit portal says verified only with outside proof, and marks what is not covered yet', async () => {
   await audited(check({}))
   expect(screen.getByText('Record verified')).toBeTruthy()
+  expect(screen.getByRole('button', { name: 'Event 2, Role changed' })).toBeTruthy()
   expect(screen.getAllByText('✓ Anchored')).toHaveLength(1)
   expect(screen.getAllByText('● Not yet anchored')).toHaveLength(1)
   for (const c of [check({ anchors: 'NOT_ANCHORED', last_anchored_seq: null }), check({ anchors: 'TRUST_LIST_UNREADABLE', last_anchored_seq: null }),
@@ -273,7 +447,20 @@ test('an employee is not told that IT is looking before anyone has', async () =>
   }
 })
 
-// ---- help -----------------------------------------------------------------------------------------------------
+// Help
+test('sending a request twice in the same moment makes one request', async () => {
+  answers['GET /incidents'] = { everyone: false, incidents: [] }
+  answers['POST /incidents'] = { incident_id: ID }
+  answers[`GET /incidents/${ID}/detail`] = { incident_id: ID, title: 'x', description: '', state: 'REPORTED', incident_status: 'OPEN', created_at: ago(), timeline: [] }
+  const user = userEvent.setup()
+  render(<Help me={me('EMPLOYEE')} />)
+  await user.type(await screen.findByLabelText('What is wrong, and since when?'), 'VPN drops')
+  const form = screen.getByRole('button', { name: 'Send to IT' }).closest('form')!
+  await act(async () => { form.requestSubmit(); form.requestSubmit() })
+  await waitFor(() => expect(posts()).toContain('/incidents'))
+  expect(posts().filter((p) => p === '/incidents')).toHaveLength(1)
+})
+
 test('one message becomes a title and a description that the server accepts', () => {
   expect(split(' VPN drops ')).toEqual({ title: 'VPN drops', description: '' })
   expect(split('VPN drops\nsince 9:00')).toEqual({ title: 'VPN drops', description: 'VPN drops\nsince 9:00' })

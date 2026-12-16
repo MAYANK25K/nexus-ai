@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { call, explain } from './api'
 
-// Every request keeps the session alive, so a page that asks by itself would switch off the server's idle sign-out.
-// After five minutes without a touch, a key or a click the page stops asking, and the idle limit works as intended.
+// Each request keeps the session alive. A page that kept asking for news on its own would therefore never let the
+// server's idle sign-out happen. So after five minutes without a touch, key press or click, the page stops asking.
 const AWAY_MS = 5 * 60 * 1000
 let lastTouch = Date.now()
 for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
@@ -10,21 +10,26 @@ for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
 }
 export const mayAskAgain = () => !document.hidden && Date.now() - lastTouch < AWAY_MS
 
-/** Loads `path` now and again every `seconds` while someone is there. `path` null: nothing to load. */
+/** Loads `path` now, and again every `seconds` while someone is at the screen. A null path loads nothing. */
 export function useLoad<T>(path: string | null, seconds = 0) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
   const current = useRef(path)
   current.current = path
+  const latest = useRef(0)
   const load = useCallback(async () => {
     if (!path) return
+    // Two loads can be on their way at once, for example a timer and a reload after a click. Only the newest one
+    // may write, otherwise a slow old answer would put old data back on the screen.
+    const mine = ++latest.current
+    const wanted = () => current.current === path && latest.current === mine
     try {
       const fresh = await call<T>('GET', path)
-      if (current.current !== path) return // another incident was opened meanwhile
+      if (!wanted()) return
       setData(fresh)
       setError('')
     } catch (e) {
-      if (current.current === path) setError(explain(e))
+      if (wanted()) setError(explain(e))
     }
   }, [path])
   useEffect(() => {
@@ -38,9 +43,24 @@ export function useLoad<T>(path: string | null, seconds = 0) {
   return { data, error, reload: load }
 }
 
+/** Lets an action start only when the last one has finished. Pressing a button twice in the same moment would get past
+ *  a `busy` state, because the screen has not been redrawn yet, but it cannot get past this flag. */
+export function useOneAtATime() {
+  const running = useRef(false)
+  return useCallback(async (work: () => Promise<void>) => {
+    if (running.current) return
+    running.current = true
+    try {
+      await work()
+    } finally {
+      running.current = false
+    }
+  }, [])
+}
+
 const PHONE = '(max-width: 860px)'
 
-/** On a phone the list and the open item are two pages, so nothing is opened before someone chooses it. */
+/** On a phone the list and the open item are two separate screens, so nothing opens until someone picks it. */
 export function useNarrow() {
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(PHONE).matches ?? false)
   useEffect(() => {
@@ -53,7 +73,7 @@ export function useNarrow() {
   return narrow
 }
 
-/** The current time, moving every few seconds, so time left never stands still. */
+/** The current time, refreshed every few seconds so that a countdown on screen keeps moving. */
 export function useNow(seconds = 5) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -65,7 +85,7 @@ export function useNow(seconds = 5) {
 
 const ADDRESS = /^\/app\/incident\/([0-9a-f-]{36})$/
 
-/** The open incident lives in the address, so it can be reloaded, shared with a colleague and left with Back. */
+/** The open incident is kept in the address bar, so a reload, a link to a colleague and the Back button all work. */
 export function useOpenIncident(): [string | null, (id: string | null) => void] {
   const read = () => ADDRESS.exec(window.location.pathname)?.[1] ?? null
   const [id, setId] = useState(read)

@@ -55,7 +55,7 @@ export interface Detail {
   incident_status: string
   created_at: string
   timeline: { code: string; at: string }[]
-  // only for people who may read all incidents
+  // The fields below come only for people who may read every incident.
   reporter?: string | null
   service?: string | null
   environment?: string | null

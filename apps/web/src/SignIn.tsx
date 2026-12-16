@@ -1,29 +1,36 @@
 import { useState, type FormEvent } from 'react'
 import { ApiError, call, explain } from './api'
+import { useOneAtATime } from './hooks'
 import { QrCode } from './QrCode'
 import type { Me } from './types'
-import { CodeInput, Logo, Problem } from './ui'
+import { CodeInput, Logo, Note, Problem } from './ui'
 
+// The sign-in screens: password first, then the 6-digit code, or the first-time setup of that code.
+// useSubmit gives each form its busy flag and error text and ignores a second press while one is running.
 function useSubmit() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const run = (work: () => Promise<void>) => async (e?: FormEvent) => {
+  const once = useOneAtATime()
+  const run = (work: () => Promise<void>) => (e?: FormEvent) => {
     e?.preventDefault()
-    if (busy) return
-    setBusy(true)
-    setError('')
-    try {
-      await work()
-    } catch (err) {
-      setError(explain(err))
-    } finally {
-      setBusy(false)
-    }
+    return once(async () => {
+      setBusy(true)
+      setError('')
+      try {
+        await work()
+      } catch (err) {
+        setError(explain(err))
+      } finally {
+        setBusy(false)
+      }
+    })
   }
   return { busy, error, run }
 }
 
-export function SignIn({ me, onDone, onSignOut }: { me: Me | null; onDone: () => Promise<void>; onSignOut: () => void }) {
+export function SignIn({ me, ended, onDone, onSignOut }: {
+  me: Me | null; ended: boolean; onDone: () => Promise<void>; onSignOut: () => void
+}) {
   return (
     <main className="door">
       <section className="story">
@@ -37,6 +44,9 @@ export function SignIn({ me, onDone, onSignOut }: { me: Me | null; onDone: () =>
         </ol>
       </section>
       <div className="form">
+        <div role="status">
+          {ended && <Note tone="amb">You were signed out because your session ended. Sign in again to carry on.</Note>}
+        </div>
         {!me ? <Password onDone={onDone} /> : me.mfa_enrolled ? <Code onDone={onDone} /> : <Enroll onDone={onDone} />}
         {me && <button type="button" className="link" onClick={onSignOut}>Use another account</button>}
       </div>
@@ -55,6 +65,7 @@ function Password({ onDone }: { onDone: () => Promise<void> }) {
       await call('POST', '/auth/login', { email, password, ...(tenant ? { tenant_id: tenant } : {}) })
     } catch (e) {
       if (e instanceof ApiError && e.code === 'TENANT_REQUIRED') {
+        // The email belongs to several organisations. Show the choice and let the person press the button again.
         const found = e.extra.tenants as string[]
         setTenants(found)
         setTenant(found[0] ?? '')
@@ -87,7 +98,10 @@ function Password({ onDone }: { onDone: () => Promise<void> }) {
 
 function Code({ onDone }: { onDone: () => Promise<void> }) {
   const [code, setCode] = useState('')
+  const [lost, setLost] = useState(false)
+  const [spare, setSpare] = useState('')
   const { busy, error, run } = useSubmit()
+  const again = useSubmit()
   const submit = run(async () => {
     try {
       await call('POST', '/auth/mfa/verify', { code })
@@ -97,6 +111,35 @@ function Code({ onDone }: { onDone: () => Promise<void> }) {
     }
     await onDone()
   })
+  // The server ignores dashes and capitals and wants exactly 20 letters and digits, so the button waits for that.
+  const spareReady = spare.replace(/[^a-z0-9]/gi, '').length === 20
+  const useSpare = again.run(async () => {
+    try {
+      await call('POST', '/auth/mfa/recovery', { code: spare.trim() })
+    } catch (e) {
+      setSpare('')
+      // The server answers with the same code for a wrong sign-in code, but the advice differs.
+      throw e instanceof ApiError && e.code === 'MFA_INVALID' ? new ApiError('RECOVERY_INVALID', e.status) : e
+    }
+    // The server has now removed the old phone, so the next screen is the setup of a new one.
+    await onDone()
+  })
+  if (lost) {
+    return (
+      <form onSubmit={useSpare}>
+        <h1>Use a recovery code</h1>
+        <p className="lead">Type one of the recovery codes you saved. Each code works once. Afterwards you set up your
+          sign-in code on a new phone. No codes left? Ask your administrator for help.</p>
+        <label className="lb" htmlFor="spare">Recovery code</label>
+        <input id="spare" className="field mono" autoComplete="off" autoCapitalize="characters" spellCheck={false}
+          maxLength={64} autoFocus value={spare} onChange={(e) => setSpare(e.target.value)}
+          aria-describedby="spare-error" />
+        <Problem text={again.error} id="spare-error" />
+        <button className="btn pri" disabled={again.busy || !spareReady}>Continue</button>
+        <button type="button" className="link" onClick={() => setLost(false)}>Back to the 6-digit code</button>
+      </form>
+    )
+  }
   return (
     <form onSubmit={submit}>
       <h1>Your sign-in code</h1>
@@ -104,6 +147,7 @@ function Code({ onDone }: { onDone: () => Promise<void> }) {
       <CodeInput label="Code" value={code} onChange={setCode} describedBy="code-error" autoFocus />
       <Problem text={error} id="code-error" />
       <button className="btn pri" disabled={busy || code.length !== 6}>Continue</button>
+      <button type="button" className="link" onClick={() => setLost(true)}>Lost your phone? Use a recovery code</button>
     </form>
   )
 }
