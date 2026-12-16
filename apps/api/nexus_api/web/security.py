@@ -33,7 +33,8 @@ NO_SESSION_PATHS = {"/auth/login", "/auth/password/reset/request", "/auth/passwo
 PAGE_PREFIX = "/ui/"  # the plain pages without JavaScript, see screens.py
 CSRF_FIELD = "csrf_token"
 FORM_TYPE = "application/x-www-form-urlencoded"
-MAX_FORM_BYTES = 64 * 1024  # the largest form, an incident report, is far smaller
+MAX_FORM_BYTES = 64 * 1024  # for JSON too; the largest request, an incident report, is far smaller
+UPLOAD = re.compile(r"^/documents/[^/]+/upload$")  # files may be bigger; that route counts the bytes itself
 # https, or plain http on your own computer only
 ORIGIN = re.compile(r"^(https://[a-z0-9.-]+(:\d{1,5})?|http://(localhost|127\.0\.0\.1)(:\d{1,5})?)$")
 
@@ -139,21 +140,21 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         sent = request.headers.get(CSRF_HEADER, "")
         if not sent and is_page(request.url.path) and \
                 request.headers.get("content-type", "").split(";")[0].strip().lower() == FORM_TYPE:
-            # A plain HTML form cannot set a header, so the token comes as a field. dispatch() checked the size.
+            # A plain HTML form cannot set a header, so the token comes as a field.
             sent = form_value(await request.body(), CSRF_FIELD)
         # As bytes, because compare_digest() crashes on text with characters such as an accented letter.
         return hmac.compare_digest(sent.encode("utf-8"), csrf_token(self.settings, session).encode("ascii"))
 
     async def dispatch(self, request, call_next):
-        page = is_page(request.url.path)
-        too_big = page and request.method in UNSAFE_METHODS and not _length_ok(request.headers.get("content-length"))
-        if too_big:
-            response = JSONResponse({"code": "FORM_TOO_LARGE"}, status_code=413)
+        path = request.url.path
+        # Checked before anything reads the body. Otherwise a stranger could fill our memory with one huge sign-in.
+        if request.method in UNSAFE_METHODS and not UPLOAD.match(path) and not _length_ok(request.headers):
+            response = JSONResponse({"code": "FORM_TOO_LARGE" if is_page(path) else "REQUEST_TOO_LARGE"}, status_code=413)
         elif await self._csrf_ok(request):
             response = await call_next(request)
         else:
             response = JSONResponse({"code": "CSRF_FAILED"}, status_code=403)
-        for name, value in headers_for(request.url.path, response.status_code).items():
+        for name, value in headers_for(path, response.status_code).items():
             response.headers[name] = value
         return response
 
@@ -176,6 +177,10 @@ class RequestLog(BaseHTTPMiddleware):
                   duration_ms=int((time.monotonic() - started) * 1000))
 
 
-def _length_ok(value: str | None) -> bool:
-    """A form without a size is refused too. Browsers always send it."""
-    return value is not None and value.isdigit() and int(value) <= MAX_FORM_BYTES
+def _length_ok(headers) -> bool:
+    """A body sent in pieces has no size to check, so it is refused. Browsers always send the size. Neither header means
+    that there is no body."""
+    value = headers.get("content-length")
+    if value is None:
+        return "transfer-encoding" not in headers
+    return value.isdigit() and int(value) <= MAX_FORM_BYTES
