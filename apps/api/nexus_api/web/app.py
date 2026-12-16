@@ -8,6 +8,7 @@ import os
 import uuid
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -28,7 +29,8 @@ from nexus_api.tools.simulated_mcp import SimulatedMcpServer, default_registry
 from nexus_api.web import knowledge as knowledge_routes
 from nexus_api.web import portals, screens, spa
 from nexus_api.web.security import (
-    SESSION_COOKIE, RequestLog, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, is_page, set_session_cookie,
+    SESSION_COOKIE, RequestLog, SecurityMiddleware, WebSettings, clear_session_cookie, csrf_token, headers_for, is_page,
+    set_session_cookie,
 )
 from nexus_api.workflow.service import RunView, WorkflowService
 
@@ -185,6 +187,16 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
         if is_page(request.url.path):  # people on the plain pages get a page, not JSON
             return screens.error_page(code, STATUS.get(code, 400))
         return JSONResponse({"code": code}, status_code=STATUS.get(code, 400))
+
+    @app.exception_handler(RequestValidationError)
+    async def bad_input(request, exc):
+        # FastAPI's own answer repeats what was sent, and on a sign-in with a typo that includes the password.
+        return JSONResponse({"code": "INPUT_INVALID"}, status_code=422)
+
+    @app.exception_handler(Exception)
+    async def crash(request, exc):
+        # Runs outside SecurityMiddleware, so the headers have to be added here. The log says what went wrong.
+        return JSONResponse({"code": "INTERNAL_ERROR"}, status_code=500, headers=headers_for(request.url.path, 500))
 
     @app.exception_handler(WeakPassword)
     async def weak_password(request, exc):

@@ -20,7 +20,7 @@ from nexus_api.identity import permissions
 from nexus_api.identity.mfa import MfaService, totp
 from nexus_api.identity.sessions import digest
 from nexus_api.web.app import AUTHENTICATED, PUBLIC, create_app
-from nexus_api.web.security import SECURITY_HEADERS, SESSION_COOKIE, WebSettings
+from nexus_api.web.security import MAX_FORM_BYTES, SECURITY_HEADERS, SESSION_COOKIE, WebSettings
 
 ORIGIN = "https://app.nexus.test"
 PASSWORD = "correct horse battery staple"
@@ -356,6 +356,35 @@ def test_unusual_characters_get_a_normal_answer_and_not_a_crash(w, path, body, e
     b, _ = signed_in(w, "MANAGER")
     r = b.send("POST", path, body)
     assert (r.status_code, r.json().get("code")) == expected
+
+
+@pytest.mark.parametrize("body", [b'{"password": "my-secret-password"}', b'{"email": 5, "password": "my-secret-password"}',
+                                  b'{"email": "a@example.test", "password": "\\ud800"}', b'{"my-secret-password'])
+def test_a_bad_request_is_never_sent_back(w, body):
+    r = w.browser().c.post("/auth/login", content=body, headers={"Content-Type": "application/json"})
+    assert (r.status_code, r.json()) == (422, {"code": "INPUT_INVALID"})
+
+
+def test_web03_a_crash_has_a_code_and_the_security_headers_too(w, monkeypatch):
+    def boom(*args):
+        raise RuntimeError("my-secret-password")
+    monkeypatch.setattr(w.svc, "authenticate", boom)
+    c = TestClient(w.app, base_url="https://testserver", headers={"Origin": ORIGIN}, raise_server_exceptions=False)
+    r = c.post("/auth/login", json={"email": "a@example.test", "password": "x"})
+    assert (r.status_code, r.json()) == (500, {"code": "INTERNAL_ERROR"})
+    for name, value in SECURITY_HEADERS.items():
+        assert r.headers.get(name) == value, name
+
+
+@pytest.mark.parametrize("path", ["/auth/login", "/incidents", "/ui/login"])
+def test_big_bodies_are_refused_before_they_are_read(w, path):
+    b = w.browser()
+    big = {"Content-Type": "application/json", "Content-Length": str(MAX_FORM_BYTES + 1)}
+    r = b.c.post(path, content=b"{}", headers=big)
+    assert r.status_code == 413 and r.json()["code"] in ("REQUEST_TOO_LARGE", "FORM_TOO_LARGE")
+    r = b.c.post(path, content=iter([b"{}"]))  # sent in pieces, so nobody knows how big it will get
+    assert r.status_code == 413
+    assert b.c.post(path, json={}).status_code != 413
 
 
 def test_web01_a_csrf_token_with_unusual_characters_is_just_wrong(w):
