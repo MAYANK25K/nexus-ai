@@ -460,6 +460,22 @@ def test_observe_failure_retries_without_dispatch(apr, exs, org, tenant, queue, 
     assert execution(e.id)[:2] == ("QUEUED", 0) and job(e.job_id)[0] == "queued" and restarts(server) == 0
 
 
+def test_an_execution_whose_job_gave_up_fails_instead_of_hanging_forever(apr, exs, org, tenant, queue, server):  # noqa: F811
+    e = exs.submit(tenant, approved(apr, org, restart()).id, restart())
+    waiting = exs.submit(tenant, approved(apr, org, restart()).id, restart())
+    hold(waiting.job_id)
+    w = make_worker(queue, apr, server)
+    w._executor.observe = lambda action: (_ for _ in ()).throw(ConnectionError("down"))
+    for _ in range(3):
+        assert w.run_once().code == "OBSERVE_FAILED"
+        release(e.job_id)
+    assert job(e.job_id)[0] == "dead" and execution(e.id)[0] == "QUEUED" and w.run_once() is None
+    reconciler(server).run()
+    assert execution(e.id)[:3] == ("FAILED", 0, "JOB_DEAD") and restarts(server) == 0
+    assert events(tenant, e.id)[-1] == ("EXECUTION_FAILED", {"code": "JOB_DEAD"})
+    assert execution(waiting.id)[0] == "QUEUED"  # its job is alive, so it keeps its turn
+
+
 # What the database refuses on its own
 def test_status_guard_holds_even_for_the_owner(apr, exs, org, tenant, queue, server):  # noqa: F811
     e = exs.submit(tenant, approved(apr, org, restart()).id, restart())

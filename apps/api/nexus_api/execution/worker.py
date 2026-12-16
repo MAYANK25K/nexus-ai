@@ -36,12 +36,16 @@ FAIL_QUEUED = ("UPDATE executions SET status = 'FAILED', outcome_code = %s, fini
                "WHERE id = %s AND status = 'QUEUED' RETURNING id")
 EXPIRE_RUNNING = ("UPDATE executions SET status = 'UNKNOWN', outcome_code = 'LEASE_EXPIRED', lease_expires_at = NULL "
                   "WHERE id = %s AND status = 'RUNNING' AND lease_expires_at < now() RETURNING id")
+FAIL_ABANDONED = ("UPDATE executions e SET status = 'FAILED', outcome_code = 'JOB_DEAD', finished_at = now() FROM jobs j "
+                  "WHERE e.id = %s AND e.status = 'QUEUED' AND j.id = e.job_id AND j.tenant_id = e.tenant_id "
+                  "AND j.status = 'dead' RETURNING e.id")
 RESOLVE_UNKNOWN = ("UPDATE executions SET status = %s, outcome_code = %s, finished_at = now() "
                    "WHERE id = %s AND status = 'UNKNOWN' RETURNING id")
 READ_FOR_RECONCILE = ("SELECT e.status, e.observed_before, a.action FROM executions e "
                       "JOIN approval_requests a ON a.id = e.approval_id AND a.tenant_id = e.tenant_id WHERE e.id = %s")
 LIST_EXPIRED = ("SELECT id, tenant_id FROM executions WHERE status = 'RUNNING' AND lease_expires_at < now() "
                 "ORDER BY lease_expires_at LIMIT %s")
+LIST_QUEUED = "SELECT id, tenant_id FROM executions WHERE status = 'QUEUED' ORDER BY updated_at LIMIT %s"
 LIST_UNKNOWN = ("SELECT id, tenant_id FROM executions WHERE status = 'UNKNOWN' "
                 "AND updated_at <= now() - make_interval(secs => %s) ORDER BY updated_at LIMIT %s")
 
@@ -228,6 +232,17 @@ class Reconciler(TenantStore):
                     moved.append(eid)
         return moved
 
+    def fail_abandoned(self) -> list[uuid.UUID]:
+        """The queue gives up on a job after the last attempt. If its execution never started, nobody would ever touch it
+        again and the incident would say "running" forever. Nothing has happened yet, so it becomes FAILED."""
+        failed = []
+        for eid, tid in self._list(LIST_QUEUED, (self._batch,)):
+            with self._tenant_tx(tid) as c:
+                if c.execute(FAIL_ABANDONED, (eid,)).fetchone():
+                    self._audit(c, tid, "EXECUTION_FAILED", eid, code="JOB_DEAD")
+                    failed.append(eid)
+        return failed
+
     def reconcile(self) -> list[tuple[uuid.UUID, str]]:
         """Ask the real service how each UNKNOWN execution ended. Returns (id, status).
 
@@ -257,4 +272,5 @@ class Reconciler(TenantStore):
 
     def run(self) -> list[tuple[uuid.UUID, str]]:
         self.sweep()
+        self.fail_abandoned()
         return self.reconcile()
