@@ -90,6 +90,9 @@ export function Back({ onBack }: { onBack: () => void }) {
 // The line
 export interface Stop { name: string; sub: string; kind: 'done' | 'now' | 'bad' | 'todo' }
 
+// The colour and the tick or cross on a stop are only for the eyes, so a screen reader gets the same news as words.
+const SPOKEN: Record<Stop['kind'], string> = { done: 'Done. ', bad: 'Stopped here. ', now: '', todo: 'Not reached yet. ' }
+
 /** One problem passes from hand to hand. The yellow stop is where it is right now. */
 export function Line({ stops, label }: { stops: Stop[]; label: string }) {
   return (
@@ -97,6 +100,7 @@ export function Line({ stops, label }: { stops: Stop[]; label: string }) {
       {stops.map((s) => (
         <li key={s.name} className={s.kind} aria-current={s.kind === 'now' ? 'step' : undefined}>
           <i aria-hidden="true">{s.kind === 'done' ? '✓' : s.kind === 'bad' ? '×' : ''}</i>
+          {SPOKEN[s.kind] && <span className="sr">{SPOKEN[s.kind]}</span>}
           <b>{s.name}</b><span>{s.sub}</span>
         </li>
       ))}

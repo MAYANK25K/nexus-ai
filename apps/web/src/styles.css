@@ -240,6 +240,7 @@ dialog::backdrop{background:rgba(6,30,35,.62)}
  .door{grid-template-columns:minmax(0,1fr);align-content:start}
  .story{padding:24px 20px}.story h2,.story ol{display:none}
 }
+.sr,.line .sr{position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 @media(prefers-reduced-motion:no-preference){
  .line i,.line li::before{transition:background-color .35s,border-color .35s,box-shadow .35s}
 }

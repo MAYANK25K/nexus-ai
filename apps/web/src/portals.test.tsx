@@ -185,6 +185,9 @@ test('the line marks one place: where the problem is now, or where it stopped', 
     expect(marked).toHaveLength(1)
     expect(marked[0]!.className).toBe(here)
     expect(marked[0]!.querySelector('b')!.textContent).toBe(name)
+    // the same news for a screen reader, which cannot see the colour
+    expect(line.querySelectorAll('.done .sr, .todo .sr, .bad .sr').length).toBe(line.querySelectorAll('li:not(.now)').length)
+    if (here === 'bad') expect(marked[0]!.textContent).toContain('Stopped here')
     cleanup()
   }
   serve(detail({ state: 'VERIFIED' }))
