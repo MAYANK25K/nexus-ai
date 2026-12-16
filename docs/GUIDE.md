@@ -74,6 +74,10 @@ team. It removes the searching, the waiting and the guessing around one decision
 
 ## 3. A problem, from start to finish
 
+The whole story in one picture. Read it by the numbers:
+
+![From the report to the fix, in eight steps](images/architecture-simple.svg)
+
 These pictures are from the real website with an invented company, Acme Retail. Anna works in sales, Omar in IT, Maria is
 a manager, Sam is the administrator and Lena is the auditor.
 
@@ -173,30 +177,10 @@ NEXUS is also *multi-tenant*: many companies can use one installation, and no co
 
 ### The parts
 
-```mermaid
-flowchart TB
-  subgraph Browser
-    W["Website<br/>one portal for each role"]
-  end
-  subgraph Server["Server (one Python program)"]
-    API["Web layer<br/>who are you, may you do this?"]
-    SUP["Supervisor<br/>three AI steps"]
-    GW["Tool gateway<br/>the only way to a tool"]
-    APR["Approvals<br/>locks the exact action"]
-    WRK["Worker<br/>runs approved actions once"]
-    AUD["Audit<br/>writes every step"]
-  end
-  DB[("PostgreSQL<br/>keeps companies apart")]
-  SIM["Simulated service"]
-  OUT["Signed copies<br/>outside the database"]
-  W --> API
-  API --> SUP --> GW --> SIM
-  API --> APR --> WRK --> SIM
-  API --> DB
-  WRK --> DB
-  AUD --> DB
-  AUD --> OUT
-```
+![The website, the front door, the thinking side, the acting side, the service, the database, and what is kept outside the database](images/architecture-detailed.svg)
+
+Read it from top to bottom. On the blue side the AI thinks and suggests. On the yellow side things really happen, and
+there is no AI there. The only way across is a person asking, and another person saying yes.
 
 | Part | Its job | Where in the code |
 |---|---|---|

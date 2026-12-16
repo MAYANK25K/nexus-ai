@@ -20,7 +20,7 @@ once, and NEXUS checks that it worked.
 | Know what went wrong and what we learned | [**What we learned**](docs/WHAT_WE_LEARNED.md) |
 | Run it on my computer | [Run the demo](#run-the-demo), below |
 | Check what is really built | [Project status](docs/PROJECT_STATUS.md), with a link to the proof for every control |
-| See why each choice was made | [Decisions](docs/SECURITY_DECISIONS.md) |
+| See how it is built, and why | [The pictures](#how-it-works) and [our choices](#the-choices-we-made-and-why), below |
 
 ## Why this project
 
@@ -33,23 +33,50 @@ blindly.** The [guide](docs/GUIDE.md#1-the-problem) explains the need in more de
 
 ## How it works
 
-```mermaid
-flowchart LR
-  A["Employee<br/>reports a problem"] --> B["NEXUS<br/>checks the service<br/>and reads the runbook"]
-  B --> C["IT Operator<br/>asks for approval"]
-  C --> D{"Manager<br/>decides"}
-  D -- yes --> E["NEXUS<br/>restarts it once"]
-  E --> F["NEXUS<br/>checks it is healthy"]
-  D -- "no, or no answer" --> G["Nothing runs"]
-```
+**The whole story in one picture.** Read it by the numbers, 1 to 8.
 
-Five rules hold everywhere:
+![A report goes from the employee to the IT operator. NEXUS checks the service and suggests a fix. A manager says yes or no. Only after a yes does NEXUS restart the service, once, and check it again.](docs/images/architecture-simple.svg)
 
-1. **The AI suggests, the code decides.** The AI never chooses the target, the risk or the permissions.
-2. **Nobody approves their own request.**
-3. **An approval is for one exact action, once.** If one detail changes, it is refused.
-4. **If the result is unclear, NEXUS says so.** It never simply tries again.
-5. **Every step goes into a record** that shows when someone has changed it.
+Think of a hospital. NEXUS is the assistant who reads the file and suggests a treatment. The doctor decides. And
+everything is written in the patient's file.
+
+## What is inside
+
+**The same system with every part.** Read it from top to bottom. Click it to make it bigger.
+
+![The website, the front door, the thinking side, the acting side, the service, the database, and what is kept outside the database](docs/images/architecture-detailed.svg)
+
+The most important line is the one between **blue** and **yellow**. On the blue side, the AI thinks and suggests. On the
+yellow side, things really happen, and there is no AI there. The only way across is a person asking, and another person
+saying yes.
+
+What each part does, and where its code is: [How it works inside](docs/GUIDE.md#5-how-it-works-inside).
+
+## The choices we made, and why
+
+**To keep people safe**
+
+| We chose | Because |
+|---|---|
+| **A person says yes first** | A wrong restart can stop a whole shop. Asking costs a minute |
+| **The AI only suggests** | An AI can be wrong, or be tricked by a sentence in a document. What it cannot do, nobody can trick it into doing |
+| **You cannot approve your own request** | Two pairs of eyes see more than one. It is the same reason a bank wants two signatures |
+| **A yes is for one exact action, once** | Like a cheque: the name and the amount are fixed, and you can cash it one time |
+| **"We do not know" is an allowed answer** | If the connection breaks, trying again could restart the service twice. NEXUS looks first |
+| **A record that shows changes** | A diary that anyone can quietly rewrite proves nothing |
+
+**To keep it simple**
+
+| We chose | Instead of | Because |
+|---|---|---|
+| **One database for everything** (PostgreSQL) | Three separate systems | One thing to run, protect and back up. It also keeps companies apart by itself |
+| **A simple stand-in for the AI at first** | A real AI model from day one | It is free and always answers the same, so we could test the safety first. A real model can be switched on |
+| **Everything on your own computer** | A cloud service | No bill, and no data leaves the machine |
+| **One question on each screen** | Charts and dashboards | When something is broken, people need the next step, not ten graphs |
+| **A plain React website** | Next.js | One server to protect, not two |
+
+The longer list, with the exact reasons: [tools](docs/GUIDE.md#6-the-tools-and-why-we-chose-them) and
+[decisions](docs/SECURITY_DECISIONS.md).
 
 ## Screenshots
 
