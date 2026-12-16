@@ -6,6 +6,7 @@ disappear quietly. The GitHub repository has to be a private one: anybody can re
 import logging
 import os
 import smtplib
+import ssl
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 from typing import Optional
@@ -46,10 +47,10 @@ class AlertChannel:
         e = os.environ.get
         return cls(
             github_repo=e("NEXUS_ALERT_GITHUB_REPO", ""), github_token=e("NEXUS_ALERT_GITHUB_TOKEN", ""),
-            github_api=e("NEXUS_ALERT_GITHUB_API", "https://api.github.com"),
-            smtp_host=e("NEXUS_ALERT_SMTP_HOST", ""), smtp_port=int(e("NEXUS_ALERT_SMTP_PORT", "587")),
+            github_api=e("NEXUS_ALERT_GITHUB_API") or "https://api.github.com",
+            smtp_host=e("NEXUS_ALERT_SMTP_HOST", ""), smtp_port=int(e("NEXUS_ALERT_SMTP_PORT") or 587),
             smtp_user=e("NEXUS_ALERT_SMTP_USER", ""), smtp_password=e("NEXUS_ALERT_SMTP_PASSWORD", ""),
-            smtp_starttls=e("NEXUS_ALERT_SMTP_STARTTLS", "1") == "1",
+            smtp_starttls=e("NEXUS_ALERT_SMTP_STARTTLS", "1") != "0",  # only a clear 0 turns encryption off
             mail_from=e("NEXUS_ALERT_MAIL_FROM", ""), mail_to=e("NEXUS_ALERT_MAIL_TO", ""),
         )
 
@@ -74,15 +75,18 @@ class AlertChannel:
                 msg.set_content(alert.body)
                 with smtplib.SMTP(self.smtp_host, self.smtp_port, timeout=10) as smtp:
                     if self.smtp_starttls:
-                        smtp.starttls()
+                        # Without a context Python does not check who the server is, and we are about to send a password.
+                        smtp.starttls(context=ssl.create_default_context())
                     if self.smtp_user:
                         smtp.login(self.smtp_user, self.smtp_password)
                     smtp.send_message(msg)
                 delivered["email"] = True
             except Exception as exc:
                 errors["email"] = type(exc).__name__
+        why = ",".join(f"{channel}:{kind}" for channel, kind in errors.items()) or "no channel configured"
+        if delivered and errors:  # somebody was told, but a broken channel must not stay unnoticed
+            log.warning("an alert channel is broken: %s", Safe(why))
         if not delivered:
-            why = ",".join(f"{channel}:{kind}" for channel, kind in errors.items()) or "no channel configured"
             log.error("ALERT NOT DELIVERED (%s): %s %s", Safe(why), alert.severity, Safe(alert.title))
             raise AlertDeliveryError(f"no channel delivered the alert: {errors or 'none configured'}")
         return delivered
