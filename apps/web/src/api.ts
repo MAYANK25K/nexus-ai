@@ -46,6 +46,11 @@ async function once<T>(method: string, path: string, body?: unknown): Promise<T>
   return data as T
 }
 
+/** Drops the CSRF token. It is called when a session ends, so the next person starts with nothing from the last. */
+export function forgetSession() {
+  csrf = ''
+}
+
 export async function call<T = unknown>(method: string, path: string, body?: unknown): Promise<T> {
   try {
     return await once<T>(method, path, body)
@@ -59,6 +64,7 @@ export async function call<T = unknown>(method: string, path: string, body?: unk
         return await once<T>(method, path)
       } catch { /* really signed out */ }
     }
+    forgetSession()
     onSignedOut()
     throw error
   }

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState, type ComponentType } from 'react'
-import { ApiError, call, explain, whenSignedOut } from './api'
+import { ApiError, call, explain, forgetSession, whenSignedOut } from './api'
 import { SignIn } from './SignIn'
 import type { Me, Role } from './types'
 import { Loading, Top } from './ui'
@@ -41,6 +41,7 @@ export function App() {
     } catch (e) {
       if (!(e instanceof ApiError && e.code === 'SESSION_INVALID')) return setError(explain(e))
     }
+    forgetSession()
     window.history.replaceState(null, '', '/app/')
     setMe(null)
   }

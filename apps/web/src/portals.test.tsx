@@ -192,6 +192,30 @@ test('an error page from a proxy is a server problem, not a mistake in the form'
   expect(await call('POST', '/x', {}).catch((e) => e)).toMatchObject({ code: 'INPUT_INVALID', status: 400 })
 })
 
+test('nothing of the last session is kept: the CSRF token goes when the session ends or the person signs out', async () => {
+  const lastToken = () => sent.filter((s) => s.method !== 'GET').at(-1)!.csrf
+  answers['POST /login'] = { csrf_token: 'old-token' }
+  answers['POST /x'] = reply(401, { code: 'SESSION_INVALID' })
+  answers['POST /y'] = {}
+  await call('POST', '/login', {})
+  await call('POST', '/y', {})
+  expect(lastToken()).toBe('old-token')
+  await call('POST', '/x', {}).catch(() => {})
+  await call('POST', '/y', {})
+  expect(lastToken()).toBeUndefined()
+
+  await call('POST', '/login', {})
+  answers['GET /me'] = me('EMPLOYEE')
+  answers['GET /incidents'] = { incidents: [], everyone: false }
+  answers['POST /auth/logout'] = {}
+  const user = userEvent.setup()
+  render(<App />)
+  await user.click(await screen.findByRole('button', { name: 'Sign out' }))
+  await screen.findByRole('heading', { name: 'Sign in' })
+  await call('POST', '/y', {})
+  expect(lastToken()).toBeUndefined()
+})
+
 test('a manager sees no portal before the sign-in code, an employee needs none', async () => {
   answers['GET /me'] = me('MANAGER', { mfa_verified: false })
   render(<App />)
