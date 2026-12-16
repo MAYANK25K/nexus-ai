@@ -345,6 +345,25 @@ def test_auth04_the_right_password_gives_no_new_guesses_for_the_phone_code(w):
     assert answers == [400] * 5 + [429] * 4
 
 
+# Strange input
+@pytest.mark.parametrize("path, body, expected", [
+    ("/auth/mfa/verify", {"code": "१२३४५६"}, (400, "MFA_INVALID")),  # Hindi digits
+    ("/auth/mfa/recovery", {"code": "é" * 20}, (400, "MFA_INVALID")),
+    ("/auth/login", {"email": "a\x00b@example.test", "password": "x"}, (401, "INVALID_CREDENTIALS")),
+    ("/auth/password/reset/request", {"email": "a\x00b@example.test"}, (202, None)),
+])
+def test_unusual_characters_get_a_normal_answer_and_not_a_crash(w, path, body, expected):
+    b, _ = signed_in(w, "MANAGER")
+    r = b.send("POST", path, body)
+    assert (r.status_code, r.json().get("code")) == expected
+
+
+def test_web01_a_csrf_token_with_unusual_characters_is_just_wrong(w):
+    b, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    r = b.send("POST", "/auth/logout", csrf=False, headers={"X-CSRF-Token": "café".encode("latin-1")})
+    assert (r.status_code, r.json()) == (403, {"code": "CSRF_FAILED"})
+
+
 # The whole sign-in
 def test_full_sign_in_flow_rotates_the_session_at_every_step(w):
     email, _ = w.user("MANAGER")

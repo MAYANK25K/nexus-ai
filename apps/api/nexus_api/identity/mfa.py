@@ -63,7 +63,8 @@ def new_recovery_code() -> str:
 
 
 def normalize_recovery_code(code: str) -> str:
-    return "".join(ch for ch in (code or "").upper() if ch.isalnum())
+    """People type these from paper: small letters, spaces or missing dashes are all fine."""
+    return "".join(ch for ch in (code or "").upper() if ch.isascii() and ch.isalnum())
 
 
 def recovery_digest(code: str) -> str:
@@ -108,7 +109,8 @@ class MfaService(SessionService):
 
         Only a check. The caller must store the step with an UPDATE that repeats `last_used_step < step`: that
         statement is what stops two requests from using the same code at the same moment."""
-        if not isinstance(code, str) or len(code) != DIGITS or not code.isdigit():
+        # isdigit() alone also accepts digits of other scripts, and compare_digest() below crashes on those.
+        if not isinstance(code, str) or len(code) != DIGITS or not (code.isascii() and code.isdigit()):
             return None
         row = c.execute("SELECT secret_enc, last_used_step FROM mfa_factors WHERE user_id = %s AND status = %s",
                         (user_id, status)).fetchone()

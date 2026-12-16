@@ -14,7 +14,7 @@ from db.conn import connect
 from nexus_api.audit import chain as audit
 from nexus_api.identity import passwords
 
-EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,189}\.[^@\s]{2,}$")
+EMAIL = re.compile(r"^[^@\s\x00]{1,64}@[^@\s\x00]{1,189}\.[^@\s\x00]{2,}$")  # PostgreSQL cannot store \x00 in text
 ROLES = {"EMPLOYEE", "IT_OPERATOR", "MANAGER", "ORG_ADMIN", "AUDITOR"}
 
 

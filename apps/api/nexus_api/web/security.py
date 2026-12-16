@@ -141,7 +141,8 @@ class SecurityMiddleware(BaseHTTPMiddleware):
                 request.headers.get("content-type", "").split(";")[0].strip().lower() == FORM_TYPE:
             # A plain HTML form cannot set a header, so the token comes as a field. dispatch() checked the size.
             sent = form_value(await request.body(), CSRF_FIELD)
-        return hmac.compare_digest(sent, csrf_token(self.settings, session))
+        # As bytes, because compare_digest() crashes on text with characters such as an accented letter.
+        return hmac.compare_digest(sent.encode("utf-8"), csrf_token(self.settings, session).encode("ascii"))
 
     async def dispatch(self, request, call_next):
         page = is_page(request.url.path)
