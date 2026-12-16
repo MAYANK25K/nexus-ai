@@ -4,6 +4,8 @@ import { QrCode } from './QrCode'
 import type { Me } from './types'
 import { CodeInput, Logo, Problem } from './ui'
 
+// The sign-in screens: password first, then the 6-digit code, or the first-time setup of that code.
+// useSubmit gives each form its busy flag and error text and ignores a second press while one is running.
 function useSubmit() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -55,6 +57,7 @@ function Password({ onDone }: { onDone: () => Promise<void> }) {
       await call('POST', '/auth/login', { email, password, ...(tenant ? { tenant_id: tenant } : {}) })
     } catch (e) {
       if (e instanceof ApiError && e.code === 'TENANT_REQUIRED') {
+        // The email belongs to several organisations. Show the choice and let the person press the button again.
         const found = e.extra.tenants as string[]
         setTenants(found)
         setTenant(found[0] ?? '')

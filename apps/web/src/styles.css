@@ -1,5 +1,5 @@
-/* One rule for colour: yellow means "it is here now, someone must act". Red, amber and green only ever name a state.
-   Petrol is the frame and the main button. Everything else is ink on white. */
+/* Colour rules: yellow marks where the problem is right now. Red, amber and green only describe a state, and the text
+   always says the same thing. Petrol is the frame and the main button. The rest is dark text on white. */
 :root{
  --rail:#0A343C;--rail2:#12464F;--railtext:#BFD6D8;--petrol:#0E5A66;--petrol2:#0A4751;--wash:#E3F0F1;
  --baton:#FFC440;--batonwash:#FFF6DF;
@@ -24,7 +24,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .lead{color:var(--mute);margin-top:6px;max-width:70ch}
 .sub{color:var(--mute);font-size:15px}
 
-/* ---- frame ---- */
+/* Frame */
 .top{display:flex;align-items:center;gap:20px;min-height:60px;padding:0 24px;background:var(--rail);color:#fff}
 .top a{color:inherit;text-decoration:none;border-radius:6px}
 .top :focus-visible{outline-color:var(--baton)}
@@ -45,7 +45,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .nothing{padding:12vh 0;text-align:center}
 .nothing p{color:var(--mute);margin-top:6px}
 
-/* ---- the list ---- */
+/* The list */
 .inbox{background:var(--paper);border-right:1px solid var(--line);padding:28px 16px 48px}
 .inbox>h2{padding:0 12px;font-size:23px}
 .inbox section{margin-top:24px}
@@ -64,7 +64,7 @@ button,input,textarea,select{font:inherit;color:inherit}
 .row[aria-current] b{color:var(--petrol2)}
 .back{display:none}
 
-/* ---- buttons and fields ---- */
+/* Buttons and fields */
 .btn{min-height:46px;border-radius:9px;border:1.5px solid var(--edge);background:var(--paper);padding:0 18px;font-weight:650;cursor:pointer;white-space:nowrap}
 .btn:not(:disabled):hover{background:var(--wash);border-color:var(--petrol)}
 .btn.pri{background:var(--petrol);border-color:var(--petrol);color:#fff}
@@ -84,14 +84,14 @@ textarea.field{padding:12px 14px;resize:vertical}
 .tick{display:flex;gap:12px;align-items:flex-start;margin-top:16px;font-weight:650;cursor:pointer}
 .tick input{flex:none;width:24px;height:24px;margin:1px 0 0;accent-color:var(--petrol)}
 
-/* ---- states ---- */
+/* States */
 .pill{display:inline-block;border-radius:6px;padding:1px 8px;font-size:14px;font-weight:650;white-space:nowrap}
 .p-red{background:var(--redwash);color:var(--red)}.p-amb{background:var(--ambwash);color:var(--amb)}.p-grn{background:var(--greenwash);color:var(--green)}
 .p-gry{background:#E7EDED;color:#3F5458}.p-blue{background:var(--bluewash);color:var(--blue)}
 .note{border-radius:10px;padding:12px 16px;margin:18px 0}
 .n-amb{background:var(--ambwash)}.n-grn{background:var(--greenwash)}.n-red{background:var(--redwash)}.n-blue{background:var(--bluewash)}
 
-/* ---- the line: who has it now ---- */
+/* The line: who has it now */
 .line{display:flex;margin:28px 0 32px}
 .line li{flex:1;position:relative;padding:44px 12px 0 0;min-width:0}
 .line li:not(:last-child)::before{content:"";position:absolute;top:15px;left:32px;right:0;height:4px;background:var(--line)}
@@ -104,7 +104,7 @@ textarea.field{padding:12px 14px;resize:vertical}
 .line span{display:block;font-size:15px;line-height:1.35;color:var(--mute);margin-top:2px}
 .line .todo b{font-weight:500;color:var(--mute)}
 
-/* ---- cards ---- */
+/* Cards */
 .card{background:var(--paper);border:1px solid var(--line);border-radius:14px;padding:24px 26px}
 .card>p,.card>div>p{margin-top:6px;max-width:64ch}
 .card.turn{border:2px solid var(--baton);background:linear-gradient(var(--batonwash),var(--paper) 84px)}
@@ -138,7 +138,7 @@ textarea.field{padding:12px 14px;resize:vertical}
 .checks li.no{color:var(--red);font-weight:650}
 .checks li.no::before{content:"×";color:var(--red)}
 
-/* ---- dialog ---- */
+/* Dialog */
 dialog.modal{border:0;border-radius:16px;padding:28px 30px;width:min(560px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto;margin:auto;color:var(--ink);background:var(--paper)}
 dialog::backdrop{background:rgba(6,30,35,.62)}
 .modal h2{font-size:25px;margin-bottom:6px}
@@ -154,7 +154,7 @@ dialog::backdrop{background:rgba(6,30,35,.62)}
 .okline:empty{display:none}
 .modal>.link{margin-top:12px}
 
-/* ---- help ---- */
+/* Help */
 .ask{max-width:680px}
 .starters{display:flex;flex-wrap:wrap;gap:10px;margin-top:24px}
 .chip{min-height:44px;border:1.5px solid var(--line);border-radius:22px;background:var(--paper);padding:0 18px;font-weight:600;cursor:pointer}
@@ -165,7 +165,7 @@ dialog::backdrop{background:rgba(6,30,35,.62)}
 .help .row b{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .help .events{margin-top:8px}
 
-/* ---- tables ---- */
+/* Tables */
 .filters{display:grid;grid-template-columns:minmax(0,1fr) 240px;gap:16px;margin:26px 0 16px}
 .filters label{display:block;font-weight:650;font-size:15px;margin-bottom:6px}
 .tbl{width:100%;border-collapse:separate;border-spacing:0;background:var(--paper);border:1px solid var(--line);border-radius:14px;overflow:hidden}
@@ -192,7 +192,7 @@ dialog::backdrop{background:rgba(6,30,35,.62)}
 .verdict b{display:block;font-size:21px;line-height:1.3}
 .verdict.ok b{color:var(--green)}.verdict.bad b{color:var(--red)}.verdict.unk b{color:var(--amb)}
 
-/* ---- sign in ---- */
+/* Sign in */
 .door{min-height:100vh;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr)}
 .story{background:var(--rail);color:#fff;padding:48px clamp(32px,5vw,80px);display:flex;flex-direction:column;justify-content:center}
 .story .logo{font-size:24px}

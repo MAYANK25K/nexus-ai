@@ -10,12 +10,13 @@ const STEPS: [string, string][] = [
   ['Sent', 'IT has your message'], ['IT is looking', 'They check what is wrong'], ['Being fixed', 'A fix is running'],
   ['Fixed', 'It works again'],
 ]
+// Which of the four steps each state belongs to. A failed or rejected fix stays at "IT is looking" for the employee.
 const STEP: Record<State, number> = {
   REPORTED: 0, ROUTED: 1, INVESTIGATED: 1, AWAITING_APPROVAL: 1, EXECUTING: 2, VERIFIED: 4,
   FAILED: 1, UNKNOWN: 1, REJECTED: 1, EXPIRED: 1, STOPPED: 1,
 }
 const HEAD = ['Sent to IT', 'IT is looking at this', 'It is being fixed now', '', 'This is fixed']
-// What the person who reported it is told. Plain, and never more than we know.
+// What the person who reported it is told: plain, and never more than we know.
 const SAYS: Record<string, string> = {
   INCIDENT_REPORTED: 'Thanks. I have sent this to IT. You can follow it on this page, and you do not need to explain it again.',
   WORKFLOW_INVESTIGATED: 'IT has looked at it and checked the service.',
@@ -79,7 +80,7 @@ function Ask({ name, onSent }: { name: string; onSent: (id: string) => void }) {
     try {
       onSent((await call<{ incident_id: string }>('POST', '/incidents', split(message))).incident_id)
     } catch (err) {
-      setError(explain(err)) // the message stays in the box
+      setError(explain(err)) // the text stays in the box so nothing has to be typed again
       setBusy(false)
     }
   }
@@ -110,7 +111,7 @@ function Follow({ id, onMoved }: { id: string; onMoved: () => void }) {
   const count = d?.timeline.length ?? 0
   useEffect(() => {
     if (count === seen.current) return
-    if (seen.current) onMoved() // something new happened: the list moves too
+    if (seen.current) onMoved() // something new happened, so the list on the left may have changed too
     seen.current = count
   }, [count, onMoved])
   if (!d) return <Loading error={error} retry={reload} />

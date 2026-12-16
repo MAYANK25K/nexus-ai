@@ -4,6 +4,7 @@ import { auditName, person, when } from '../format'
 import type { AuditCheck, AuditEvent, Me } from '../types'
 import { Pill, Problem } from '../ui'
 
+// Why there is no outside proof, for the two cases the server names. Other codes are shown as they are.
 const WHY: Record<string, string> = {
   NOT_ANCHORED: 'No signed copy covers this record yet. They are written every hour.',
   ANCHORS_UNREADABLE: 'The folder with the signed copies cannot be read.',
@@ -38,6 +39,7 @@ export default function Audit({ me }: { me: Me }) {
   })
   useEffect(() => { void act(() => load()) }, [act, load])
 
+  // An event counts as anchored only when the whole chain checked out and a signed copy covers its number.
   const broken = new Set(check?.findings.map((f) => f.seq))
   const anchored = (e: AuditEvent) =>
     !!check?.chain_ok && check.last_anchored_seq !== null && e.seq <= check.last_anchored_seq
@@ -99,6 +101,7 @@ export default function Audit({ me }: { me: Me }) {
 }
 
 function Verdict({ c }: { c: AuditCheck }) {
+  // Green needs both: an intact chain and signed copies from outside that are all accepted.
   const outside = c.anchors === 'OK'
   const kind = !c.chain_ok ? 'bad' : outside && !c.rejected_anchors ? 'ok' : 'unk'
   return (

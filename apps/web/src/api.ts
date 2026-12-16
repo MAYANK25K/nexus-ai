@@ -1,5 +1,6 @@
-// Every request goes to our own origin. The session is an HttpOnly cookie this code cannot read; the CSRF token is
-// kept in memory only (never in browser storage) and changes whenever the session does.
+// All requests to the server go through call(). The session lives in a cookie that scripts cannot read. The CSRF
+// token (a second proof that the request comes from our own page) is kept in memory only, never in browser storage,
+// and it changes whenever the session does.
 let csrf = ''
 let onSignedOut: () => void = () => {}
 
@@ -48,8 +49,8 @@ export async function call<T = unknown>(method: string, path: string, body?: unk
     return await once<T>(method, path, body)
   } catch (error) {
     if (!(error instanceof ApiError) || error.code !== 'SESSION_INVALID') throw error
-    // A sign-in code gives a new session, so a read that was on its way can fail once. Anything that changes
-    // something is never sent twice.
+    // Entering a sign-in code starts a new session, so a read that was already on its way can fail once with the old
+    // one. We try such a read once more. A request that changes something is never sent twice.
     if (method === 'GET' && path !== '/me') {
       try {
         await once('GET', '/me')

@@ -9,7 +9,7 @@ import Audit from './portals/Audit'
 import Operations from './portals/Operations'
 import type { AuditCheck, Detail, Me } from './types'
 
-// jsdom has no modal dialogs; a closed one cannot take the focus, so open it as a browser would
+// The test browser (jsdom) has no modal dialogs and a closed dialog cannot take focus, so open it like a browser.
 HTMLDialogElement.prototype.showModal ??= function (this: HTMLDialogElement) { this.open = true }
 HTMLDialogElement.prototype.close ??= function (this: HTMLDialogElement) { this.open = false }
 
@@ -67,7 +67,7 @@ function serve(d: Detail) {
 }
 const posts = () => sent.filter((s) => s.method !== 'GET').map((s) => s.path)
 
-// ---- approving ------------------------------------------------------------------------------------------------
+// Approving
 test('approving needs the tick and a code, checks the code first and sends the hash on the screen', async () => {
   serve(detail())
   answers['POST /auth/mfa/verify'] = { mfa_verified: true, csrf_token: 'token-2' }
@@ -167,7 +167,7 @@ test('the line marks one place: where the problem is now, or where it stopped', 
   expect((await screen.findByRole('list', { name: 'Where it is now' })).querySelectorAll('.done')).toHaveLength(5)
 })
 
-// ---- session --------------------------------------------------------------------------------------------------
+// Session
 test('a change is never sent twice, a read is tried once more with the new session', async () => {
   const out = vi.fn()
   whenSignedOut(out)
@@ -223,7 +223,7 @@ test('a page left alone stops asking, so the server can sign the person out', as
   }
 })
 
-// ---- audit ----------------------------------------------------------------------------------------------------
+// Audit
 const check = (more: Partial<AuditCheck>): AuditCheck => ({
   checked_at: ago(), events: 2, chain_ok: true, anchors: 'OK', findings: [], finding_count: 0, last_anchored_seq: 1,
   unanchored_events: 1, last_anchor_at: ago(), rejected_anchors: 0, key_fingerprints: ['ab'.repeat(32)], ...more,
@@ -273,7 +273,7 @@ test('an employee is not told that IT is looking before anyone has', async () =>
   }
 })
 
-// ---- help -----------------------------------------------------------------------------------------------------
+// Help
 test('one message becomes a title and a description that the server accepts', () => {
   expect(split(' VPN drops ')).toEqual({ title: 'VPN drops', description: '' })
   expect(split('VPN drops\nsince 9:00')).toEqual({ title: 'VPN drops', description: 'VPN drops\nsince 9:00' })

@@ -24,7 +24,7 @@ export const left = (iso: string, now: number) => {
   return `${Math.floor(minutes / 60)} h ${pad(minutes % 60)}`
 }
 
-/** People are known by their email address; the part before the @ is enough inside one organisation. */
+/** People are known by their email address. Inside one organisation the part before the @ is enough. */
 export const person = (email: string | null | undefined) => {
   if (!email) return 'Someone who has left'
   const name = email.split('@')[0] ?? email
@@ -87,6 +87,6 @@ const AUDIT_NAMES: Record<string, string> = {
   AUDIT_CHECKED: 'Audit record checked',
 }
 
-/** Known codes in plain words; a code we do not know is shown as it is, never hidden. */
+/** Turns an audit code into plain words. An unknown code is still shown, only tidied up, and never hidden. */
 export const auditName = (code: string) =>
   AUDIT_NAMES[code] ?? code.charAt(0) + code.slice(1).toLowerCase().replaceAll('_', ' ')

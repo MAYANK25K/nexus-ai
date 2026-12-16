@@ -16,6 +16,7 @@ export default function Operations() {
   const narrow = useNarrow()
   const list = useLoad<{ incidents: Incident[] }>('/incidents', 10)
   if (!list.data) return <main className="page"><Loading error={list.error} retry={list.reload} /></main>
+  // Three groups: waiting on IT, waiting on someone else or running, and finished.
   const all = [...list.data.incidents].sort(newest)
   const done = all.filter((i) => i.state === 'VERIFIED' || i.incident_status === 'CLOSED')
   const others = all.filter((i) => !done.includes(i) && (i.state === 'AWAITING_APPROVAL' || i.state === 'EXECUTING'))
@@ -82,7 +83,7 @@ function useAct(onDone: () => Promise<void>) {
     } catch (e) {
       setError(explain(e))
     }
-    await onDone() // also after an error: the page must show the state the server has
+    await onDone() // also after an error, so that the page shows what the server really has
     setBusy(false)
   }
   return { busy, error, act }

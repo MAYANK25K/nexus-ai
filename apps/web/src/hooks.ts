@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { call, explain } from './api'
 
-// Every request keeps the session alive, so a page that asks by itself would switch off the server's idle sign-out.
-// After five minutes without a touch, a key or a click the page stops asking, and the idle limit works as intended.
+// Each request keeps the session alive. A page that kept asking for news on its own would therefore never let the
+// server's idle sign-out happen. So after five minutes without a touch, key press or click, the page stops asking.
 const AWAY_MS = 5 * 60 * 1000
 let lastTouch = Date.now()
 for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
@@ -10,7 +10,7 @@ for (const kind of ['pointerdown', 'pointermove', 'keydown', 'wheel']) {
 }
 export const mayAskAgain = () => !document.hidden && Date.now() - lastTouch < AWAY_MS
 
-/** Loads `path` now and again every `seconds` while someone is there. `path` null: nothing to load. */
+/** Loads `path` now, and again every `seconds` while someone is at the screen. A null path loads nothing. */
 export function useLoad<T>(path: string | null, seconds = 0) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState('')
@@ -20,7 +20,7 @@ export function useLoad<T>(path: string | null, seconds = 0) {
     if (!path) return
     try {
       const fresh = await call<T>('GET', path)
-      if (current.current !== path) return // another incident was opened meanwhile
+      if (current.current !== path) return // the page moved on to another path while we waited
       setData(fresh)
       setError('')
     } catch (e) {
@@ -40,7 +40,7 @@ export function useLoad<T>(path: string | null, seconds = 0) {
 
 const PHONE = '(max-width: 860px)'
 
-/** On a phone the list and the open item are two pages, so nothing is opened before someone chooses it. */
+/** On a phone the list and the open item are two separate screens, so nothing opens until someone picks it. */
 export function useNarrow() {
   const [narrow, setNarrow] = useState(() => window.matchMedia?.(PHONE).matches ?? false)
   useEffect(() => {
@@ -53,7 +53,7 @@ export function useNarrow() {
   return narrow
 }
 
-/** The current time, moving every few seconds, so time left never stands still. */
+/** The current time, refreshed every few seconds so that a countdown on screen keeps moving. */
 export function useNow(seconds = 5) {
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -65,7 +65,7 @@ export function useNow(seconds = 5) {
 
 const ADDRESS = /^\/app\/incident\/([0-9a-f-]{36})$/
 
-/** The open incident lives in the address, so it can be reloaded, shared with a colleague and left with Back. */
+/** The open incident is kept in the address bar, so a reload, a link to a colleague and the Back button all work. */
 export function useOpenIncident(): [string | null, (id: string | null) => void] {
   const read = () => ADDRESS.exec(window.location.pathname)?.[1] ?? null
   const [id, setId] = useState(read)
