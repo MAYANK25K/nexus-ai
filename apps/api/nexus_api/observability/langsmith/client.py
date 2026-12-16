@@ -112,7 +112,8 @@ def trace_run(client: Optional[Client], settings: LangSmithSettings, policy: Ten
     allowed = client is not None and (tracing_allowed(settings, policy) if rng is None
                                       else tracing_allowed(settings, policy, rng))
     if not allowed:
-        yield
+        with tracing_context(enabled=False):  # also overrides a global LANGSMITH_TRACING=true on this machine
+            yield
         return
     meta = {"environment": settings.environment, "agent": agent}
     if tenant_id is not None:

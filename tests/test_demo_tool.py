@@ -1,0 +1,49 @@
+"""tools/demo.py: preparing .env must never change a value the owner set, and must never leak one."""
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+import demo  # noqa: E402
+
+
+def settings(path):
+    pairs = [line.partition("=") for line in path.read_text(encoding="utf-8").splitlines()
+             if "=" in line and not line.startswith("#")]
+    return {k: v for k, _, v in pairs}
+
+
+def test_a_new_env_file_gets_every_setting_the_demo_needs(tmp_path):
+    env = tmp_path / ".env"
+    demo.fill_env(env, ROOT / ".env.example")
+    got = settings(env)
+    for name in demo.PASSWORDS + demo.HEX_KEYS + tuple(demo.FOLDERS) + (demo.SIGNING_KEY, "NEXUS_AUDIT_KEY_ID"):
+        assert got.get(name), name
+    assert all(len(bytes.fromhex(got[name])) == 32 for name in demo.HEX_KEYS)
+    assert len({got[name] for name in demo.PASSWORDS + demo.HEX_KEYS}) == len(demo.PASSWORDS + demo.HEX_KEYS)
+
+
+def test_values_already_set_are_kept_and_a_second_run_changes_nothing(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("POSTGRES_PASSWORD=my-own-value\nNEXUS_AUDIT_KEY=\nOTHER=kept\n# NEXUS_MFA_KEY=commented\n",
+                   encoding="utf-8")
+    filled = demo.fill_env(env, ROOT / ".env.example")
+    got = settings(env)
+    assert got["POSTGRES_PASSWORD"] == "my-own-value" and got["OTHER"] == "kept"
+    assert got["NEXUS_AUDIT_KEY"] and got["NEXUS_MFA_KEY"]
+    assert "POSTGRES_PASSWORD" not in filled and "NEXUS_AUDIT_KEY" in filled
+    assert all(got[name] not in filled for name in demo.HEX_KEYS)  # names are returned, never values
+    before = env.read_text(encoding="utf-8")
+    assert demo.fill_env(env, ROOT / ".env.example") == [] and env.read_text(encoding="utf-8") == before
+
+
+def test_the_folders_it_fills_with_secrets_are_ignored_by_git():
+    ignored = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    for folder in ("keys/", "anchors/", "backups/", "uploads_quarantine/", ".env"):
+        assert folder in ignored, folder
+
+
+def test_an_unknown_command_only_prints_the_help(capsys):
+    assert demo.main(["delete-everything"]) == 1
+    assert "setup" in capsys.readouterr().out

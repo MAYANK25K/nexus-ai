@@ -22,6 +22,31 @@ HEADER = ("# Restore log\n\nOne row per restore drill (OPS-02). Targets: recover
 CHECKED = ("app.documents", "app.jobs", "checkpoints.checkpoints", "checkpoints.checkpoint_blobs", "checkpoints.checkpoint_writes")
 
 
+def _check_isolation(database: str, plain, scoped) -> None:
+    """The restored copy, seen as the application sees it: no context sees nothing, the right context sees its own
+    document, another tenant (and for a department document, another user) does not."""
+    failed = "row security does not isolate tenants after restore"
+    with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"], database) as app:
+        app.autocommit = True
+        assert app.execute("SELECT count(*) FROM documents").fetchone()[0] == 0, "no tenant context must see no rows"
+
+        def sees(tenant, user, document) -> bool:
+            with app.transaction():
+                app.execute("SELECT set_config('app.tenant_id', %s, true), set_config('app.user_id', %s, true)",
+                            (str(tenant), str(user) if user else ""))
+                return app.execute("SELECT count(*) FROM documents WHERE id = %s", (document,)).fetchone()[0] == 1
+
+        stranger = uuid.uuid4()
+        if plain:
+            tenant, document = plain
+            assert sees(tenant, None, document) and not sees(stranger, None, document), failed
+        if scoped:
+            tenant, document, member = scoped
+            assert sees(tenant, member, document) and not sees(stranger, member, document), failed
+            assert not sees(tenant, stranger, document) and not sees(tenant, None, document), \
+                "row security does not isolate departments after restore"
+
+
 def restore_drill(pg: PgSettings, backup_path: Path, private_pem: bytes, passphrase: str, log_path=None) -> dict:
     started = time.perf_counter()
     scratch = "nexus_scratch_" + uuid.uuid4().hex[:10]  # a throw-away database, destroyed at the end
@@ -40,20 +65,15 @@ def restore_drill(pg: PgSettings, backup_path: Path, private_pem: bytes, passphr
                 assert row is not None, f"{table} missing after restore"
                 if schema == "app" or name == "checkpoints":
                     assert row == (True, True), f"row security not forced on {table} after restore"
-            docs = admin.execute("SELECT count(*) FROM app.documents").fetchone()[0]
-            tenant = admin.execute("SELECT tenant_id FROM app.documents LIMIT 1").fetchone()
-            result["documents"] = docs
-        if docs:
-            with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"], scratch) as app:
-                app.autocommit = True
-                assert app.execute("SELECT count(*) FROM documents").fetchone()[0] == 0, "no tenant context must see no rows"
-                with app.transaction():
-                    app.execute("SELECT set_config('app.tenant_id', %s, true)", (str(tenant[0]),))
-                    own = app.execute("SELECT count(*) FROM documents").fetchone()[0]
-                with app.transaction():
-                    app.execute("SELECT set_config('app.tenant_id', %s, true)", (str(uuid.uuid4()),))
-                    other = app.execute("SELECT count(*) FROM documents").fetchone()[0]
-                assert own >= 1 and other == 0, "row security does not isolate tenants after restore"
+            result["documents"] = admin.execute("SELECT count(*) FROM app.documents").fetchone()[0]
+            # One document without a department, and one with a department together with a member of it: a department
+            # document is rightly hidden from anyone else in the same tenant (department_isolation).
+            plain = admin.execute("SELECT tenant_id, id FROM app.documents WHERE department_id IS NULL LIMIT 1").fetchone()
+            scoped = admin.execute(
+                "SELECT d.tenant_id, d.id, m.user_id FROM app.documents d JOIN app.department_members m "
+                "ON m.tenant_id = d.tenant_id AND m.department_id = d.department_id LIMIT 1").fetchone()
+        if result["documents"]:
+            _check_isolation(scratch, plain, scoped)
         result["ok"] = True
     finally:
         with connect(pg.user, pg.password, "postgres") as admin:

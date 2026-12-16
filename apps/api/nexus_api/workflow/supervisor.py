@@ -237,7 +237,7 @@ class Supervisor:
 
     def run(self, ctx: RunContext) -> Outcome:
         """Raises BudgetExceeded, ToolError (from the gateway) or SupervisorError; otherwise the checked outcome."""
-        final = self.build(ctx).invoke({}, {"recursion_limit": RECURSION_LIMIT})
+        final = self.build(ctx).invoke({}, {"recursion_limit": RECURSION_LIMIT, "run_name": "supervisor"})
         status = ctx.status
         if status is None:
             raise SupervisorError("MODEL_OUTPUT_INVALID")  # cannot happen with the fixed edges; fail safe anyway

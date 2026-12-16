@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-Updated: 16 Dec 2026. Phase: **MVP, release preparation** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged).
+Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged).
 
 A control is "implemented" only if this page links to the pull request whose CI run passed for it. Repo: https://github.com/MAYANK25K/nexus-ai
 
@@ -56,6 +56,8 @@ A control is "implemented" only if this page links to the pull request whose CI 
 - Tool limits and the circuit breaker keep their state in process memory, per process.
 - Anchors and backups are local folders (decision D-13 is open); audit key periods, revocation and the compromise drill (AUD-13) and the export verifier (AUD-11, AUD-14) are not built.
 - Logs go to stderr only, with no shipping or retention.
+- LangSmith tracing is opt-in and was tested against a fake endpoint only; the opt-in is per process, not per tenant (D-37).
+- Open release-checklist lines (docs/release/CHECKLIST.md): secret rotation drill, dynamic scans, risk register review, backup contact, data-processing statement.
 - Real alert delivery is untested until a GitHub token and SMTP settings are supplied.
 - Required code-owner review is a repository setting, not yet turned on; with one developer it cannot be a second reviewer.
 - Backup contact person is not named (see docs/OWNERS.md).
@@ -71,7 +73,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 See PHASE0_REVIEW_CHECKLIST.md, sections C and E.
 
 ## Next
-MVP release: README and demo script, restore drill on the release build, tag v1.0.0-mvp labelled "not independently reviewed".
+After the MVP, about one pull request each: knowledge quality, agents with a real model, emergency approval, the React or Next.js frontend, admin and auditor screens with independent storage, evaluation, then hardening and v1.0.0.
 
 ## Log
 - 5 Dec 2026: Revision 3 written from the seven requested refinements.
@@ -82,3 +84,4 @@ MVP release: README and demo script, restore drill on the release build, tag v1.
 - 15 Dec 2026: Phase 2 step 2.4, the HTTP API.
 - 15 Dec 2026: Phase 2 steps 2.5 (audit chain) and 2.6 (MFA reset, reauthentication). Phase 2 exit gate met; tagged v0.2.0.
 - 16 Dec 2026: auditor verifier, plain screens and supervisor merged; structured logs and MVP polish.
+- 16 Dec 2026: MVP release: one-command demo setup, opt-in LangSmith tracing, restore drill, release checklist.
