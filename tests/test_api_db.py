@@ -416,6 +416,27 @@ def test_auth02_reset_request_answers_the_same_and_mails_only_real_accounts(w):
     assert w.browser().login(email, NEW_PASSWORD).status_code == 200
 
 
+def test_auth02_reset_request_answers_before_it_looks_for_the_account(w, monkeypatch):
+    """Finding an account and making a link takes time. The answer must already be out by then, otherwise its delay
+    tells who has an account. This checks the order of events, because measuring milliseconds fails at random."""
+    events = []
+    real = w.svc.request_reset
+    monkeypatch.setattr(w.svc, "request_reset", lambda email: events.append("looked") or real(email))
+    email, _ = w.user("EMPLOYEE")
+
+    async def noting(scope, receive, send):
+        async def send_and_note(message):
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                events.append("answered")
+        await w.app(scope, receive, send_and_note)
+
+    b = w.browser()
+    b.c = TestClient(noting, base_url="https://testserver", client=("10.7.7.7", 1), headers={"Origin": ORIGIN})
+    assert b.send("POST", "/auth/password/reset/request", {"email": email}).status_code == 202
+    assert events == ["answered", "looked"] and [m[0] for m in w.mail] == [email]
+
+
 def test_reset_requests_are_rate_limited_per_ip(w):
     b = w.browser()
     for _ in range(5):

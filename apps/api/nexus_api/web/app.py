@@ -7,7 +7,7 @@ answers 404, exactly like something that does not exist.
 import os
 import uuid
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -266,14 +266,19 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
                                          "mfa_enrolled": app.state.svc.mfa_enrolled(out["user_id"])})
 
     @app.post("/auth/password/reset/request", status_code=202)
-    def reset_request(body: ResetRequestIn, request: Request, _=Depends(policy(PUBLIC))):
+    def reset_request(body: ResetRequestIn, request: Request, background: BackgroundTasks, _=Depends(policy(PUBLIC))):
         key = ("RESET_IP", ip_of(request))
         check(key)
         app.state.limiter.fail(*key)  # counts even when nothing is wrong, because every request can send a mail
-        token = app.state.svc.request_reset(body.email)
+        # First the answer, then the work. A real account takes longer (a new link, a mail), and that delay would tell
+        # a stranger which emails have an account.
+        background.add_task(send_reset_link, body.email)
+        return {"ok": True}
+
+    def send_reset_link(email: str) -> None:
+        token = app.state.svc.request_reset(email)
         if token:
-            app.state.mailer(body.email.strip().lower(), token)
-        return {"ok": True}  # also when there is no such account
+            app.state.mailer(email.strip().lower(), token)
 
     @app.post("/auth/password/reset/confirm", status_code=204)
     def reset_confirm(body: ResetConfirmIn, request: Request, _=Depends(policy(PUBLIC))):
