@@ -122,6 +122,21 @@ happen, and there is no AI there.** The only way across is a request from one pe
 More about the choices: [the tools](docs/GUIDE.md#6-the-tools-and-why-we-chose-them) and
 [all decisions](docs/SECURITY_DECISIONS.md).
 
+## How I built it
+
+I built NEXUS in about two weeks, with [Claude Code](https://claude.com/claude-code) as my AI assistant. My own guess is
+that the same work without it would have taken me months.
+
+| My part | The part of Claude Code |
+|---|---|
+| The goal, the scope and the order: safety first, the AI last | Wrote most of the code, the tests and the documents |
+| The limits: a person decides, it runs on one computer, it costs nothing | Suggested solutions inside these limits |
+| The [rules](CLAUDE.md) that every change has to follow | Worked in steps under these rules |
+| Trying the result, and sending it back when it was not good enough | Built it again, like [all five portals](https://github.com/MAYANK25K/nexus-ai/pull/45) |
+
+The speed did not come from leaving out checks. Changes went through pull requests with automatic tests, and important
+tests had to fail first when the code was broken on purpose. What is missing is written down too.
+
 ## Try it
 
 **New to this?** [**Run NEXUS step by step**](docs/RUN_IT.md) explains every click. It also shows how to switch on a real AI

@@ -1,13 +1,14 @@
-# NEXUS AI: instructions for Claude Code
+# NEXUS AI: the rules Claude Code works under
+
+Mayank builds this project with Claude Code as the AI assistant. This file holds the rules for that work. How the work was shared is in README.md, "How I built it".
 
 Multi-tenant IT-operations platform with AI agents and human approvals. Owner: Mayank (GitHub MAYANK25K, repo MAYANK25K/nexus-ai). Windows, PowerShell, VS Code, `.venv`, Docker Desktop (Postgres 16 + pgvector in `infra/docker-compose.yml`), Ollama. Built backend-first, security-first, in small steps with real tests.
 
 ## How to work (the owner's rules)
 - One branch per step (`feat/...`, `fix/...`, `docs/...`), commit, push, open a PR with `gh pr create` (English title and description), merge with a MERGE COMMIT (never squash), then `git checkout main; git pull; git log --oneline --graph -5`.
 - PR titles and descriptions are in simple, plain English that anyone can follow: a plain one-line title, then "Why" (the problem), "What changed", "How we checked it" (tests and sabotage checks in plain words) and "Not done yet" (honest limits). Explain any technical term in a few words the first time.
-- NEVER add `Co-Authored-By` or `Claude-Session` lines to commits, and no "Generated with" line in PR descriptions. The commits are the owner's alone.
-- Explain briefly in Hinglish (Hindi in English letters) what you are doing and why, one or two lines per step. Commit messages, PR titles and descriptions, code comments and docs stay in English.
-- Keep replies short. The owner is easily overwhelmed by volume. Say what changed, what to run, what to expect.
+- Commits carry the owner's name only, without extra trailer lines. The use of AI is stated openly in README.md, and every PR description ends with a "How it was made" line.
+- Commit messages, PR titles and descriptions, code comments and docs are in English.
 - Every control gets tests, and every important test is sabotage-checked (break the code on purpose, confirm the test fails, restore). Report honest limits.
 - Run `python -m pytest -q` before every commit. Also `python -m bandit -q -r apps worker tools db ops -ll` and `python tools/check_traceability.py docs`.
 - Dependencies: only exact pins in `requirements.in`, regenerate the lock with `uv pip compile requirements.in --universal --generate-hashes --python-version 3.11 -o requirements.lock`. Never paste lock files by hand. Actions in workflows stay pinned by commit SHA.

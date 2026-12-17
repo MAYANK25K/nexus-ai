@@ -130,7 +130,7 @@ def test_every_setting_the_code_reads_is_in_env_example():
 
 
 def test_requirements_in_pins_every_package_to_the_version_in_the_lock():
-    # CLAUDE.md: requirements.in has exact pins only. The lock is generated from it, so the two must agree.
+    # Project rule: requirements.in has exact pins only. The lock is generated from it, so the two must agree.
     locked = lock_entries("requirements.lock")
     lines = (ROOT / "requirements.in").read_text(encoding="utf-8").splitlines()
     wanted = [line for line in (raw.split("#")[0].strip() for raw in lines) if line]

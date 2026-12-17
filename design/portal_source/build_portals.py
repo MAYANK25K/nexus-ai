@@ -2,7 +2,7 @@
 
 Usage (run from this folder):  python3 build_portals.py
 
-Why a new script: build.py points at a font folder on the old machine. This one finds the fonts itself:
+Unlike build.py, this one also works without the font packages. It looks for the fonts in two places:
 1. from @fontsource in ./node_modules (if you ran: npm i @fontsource/figtree @fontsource/red-hat-display @fontsource/red-hat-mono), or
 2. by copying the @font-face rules already embedded in ../portals/nexus-manager.html.
 """

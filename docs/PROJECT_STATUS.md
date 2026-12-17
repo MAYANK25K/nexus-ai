@@ -84,7 +84,7 @@ See PHASE0_REVIEW_CHECKLIST.md, sections C and E.
 After the MVP, about one pull request each: knowledge quality, agents with a real model, emergency approval, audit export with independent storage, evaluation, then hardening and v1.0.0.
 
 ## Log
-- 5 Dec 2026: Revision 3 written from the seven requested refinements.
+- 5 Dec 2026: Revision 3 written, with seven refinements.
 - 5 Dec 2026: Revision 4. Vertical slice, dual audit chain, queue benchmark rule.
 - 6 Dec 2026: Revision 5. Build plan written. Checkpoint feasibility run on PostgreSQL 16.
 - 7 to 8 Dec 2026: Phase 1 built in eight steps (foundation, CI, roles and RLS, checkpoint gateway, job queue, LangSmith privacy, backups and alerts, this status page). Tagged v0.1.0.
@@ -98,3 +98,4 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 16 Dec 2026: complete guide (GUIDE.md), lessons (WHAT_WE_LEARNED.md) and a new README with screenshots.
 - 16 Dec 2026: last read before the public release: settings example, CI pins and the documents checked against the code.
 - 17 Dec 2026: five more review branches merged: sign-in, approvals and worker, audit and operations, AI steps and tools, knowledge.
+- 17 Dec 2026: README, guide and lessons now say how the project was built with Claude Code.

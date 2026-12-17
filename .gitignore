@@ -14,7 +14,8 @@ __pycache__/
 node_modules/
 dist/
 
-# Editors and OS
+# Editors, assistants and OS
+.claude/
 .vscode/
 .idea/
 .DS_Store

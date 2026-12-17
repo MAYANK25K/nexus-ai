@@ -10,19 +10,19 @@ There is no deadline. A phase ends when its exit gate passes. Threat and test ID
 
 | Phase | Builds | Why now | Threats reviewed | Exit gate |
 |---|---|---|---|---|
-| 0 Specification | These documents | Decisions are cheapest to change here | All | You sign PHASE0_REVIEW_CHECKLIST.md, section D |
+| 0 Specification | These documents | Decisions are cheapest to change here | All | The owner signs PHASE0_REVIEW_CHECKLIST.md, section D |
 | 1 Foundation and spikes | Repository, lock files, CI, scanners, empty services, three spikes, backup and alert channel | Gates must exist before code they judge | T16, T24, T25, T27 | CI, CKPT-01 to 08, QUEUE-01 to 04, OPS-01, 04 to 07, TRACE-01 pass; OPS-02 run recorded; D-01 and D-18 outcomes written |
 | 2 Identity and tenancy | Tables with row security, accounts, sessions, MFA, permissions, audit chain | Nothing else is safe without it | T01 to T06, T11, T26, T28 | AUTH, SESS, AUTHZ, MFA, RLS-API, RLS-DB, RLS-POOL, AUD-01 to 06, 09, 10, WEB-01 pass |
 | 2b Vertical slice | The whole benchmark workflow, thin | Finds integration faults early | T17, T18, T20, T21, T26 | SLICE-01 to 03 and the 2b tests below |
 | 3 Knowledge | Upload, parsing, hybrid search, reranking, citations, versions, conflict and staleness notes | Evidence quality limits everything after it | T10, T12, T14, T15 | FILE, RAG pass; retrieval baseline recorded |
 | 4 Agents and tools | Real supervisor and agents, ranked hypotheses, full tool gateway | Replaces the stubs behind controls already proven | T13, T14, T17 to T19, T23 | TOOL-02, 04, AI-01 to 07, 09 to 13, LIM pass; investigation baseline recorded |
 | 5 Approvals and execution | Expiry, cancellation, request changes, emergency path, reconciler | Failure cases of the slice | T20, T21 | All APR tests, AI-08; duplicate execution tabletop |
-| 6 Core screens | Employee, IT Operator and Manager screens (design starts when you reopen it) | Screens follow proven behaviour | T07, T22 | Role journeys in Playwright; WEB-02, 03; keyboard check |
+| 6 Core screens | Employee, IT Operator and Manager screens (design starts when the owner reopens it) | Screens follow proven behaviour | T07, T22 | Role journeys in Playwright; WEB-02, 03; keyboard check |
 | 7 Admin and audit | Org Admin and Auditor screens, export, standalone verifier | Needs real events to show | T04, T26, T28 | AUD-07, 08, 11, 13, 14; D-13 chosen; audit tampering tabletop |
 | 8 Evaluation and observability | LangSmith module, experiments, dashboards, alerts | Measures a system that exists | T22, T25 | LS-01 to 04, LOG-01; baselines and regression gate; traces tabletop |
 | 9 Hardening and release | Dynamic scans, restore test, outside security review | Someone who did not build it looks | All | Every line of docs/release/CHECKLIST.md has evidence |
 
-Phase 9 needs a reviewer who is not you. If none is available, the release is labelled "not independently reviewed".
+Phase 9 needs a reviewer who did not build it. If none is available, the release is labelled "not independently reviewed".
 
 ## Every phase ends the same way
 1. Review the listed threats against what was built.
@@ -30,7 +30,7 @@ Phase 9 needs a reviewer who is not you. If none is available, the release is la
 3. Update the documents and PROJECT_STATUS.md with links to passing runs.
 
 ## Phase 1, step by step
-Each step is explained to you before any file changes.
+Each step is explained and agreed before any file changes.
 
 | Step | What | Why |
 |---|---|---|
