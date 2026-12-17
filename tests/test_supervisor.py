@@ -161,6 +161,12 @@ def test_ai10_the_edge_checks_the_route_again_whatever_the_state_says():
         sv.ALLOWED_NEXT["router"] = frozenset({"remediation"})  # cannot be changed while running
 
 
+@pytest.mark.parametrize("node", [sv.ROUTER, sv.INVESTIGATION])
+def test_ai10_the_instructions_offer_exactly_the_steps_the_code_allows(node):
+    offered = sv.INSTRUCTIONS[node].split('"next": ')[1].split(",")[0].split("}")[0]
+    assert {x.strip(' "') for x in offered.split("|")} == sv.ALLOWED_NEXT[node]
+
+
 # Broken answers from the model
 @pytest.mark.parametrize("bad", [
     "not json", "", "[]", '{"next": 1}', '{"next": null}', "```json\n{\"next\": \"investigation\"}\n```",

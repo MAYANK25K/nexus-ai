@@ -35,9 +35,11 @@ MAX_ATTEMPTS = 2
 RECURSION_LIMIT = 8  # a run needs three steps; this stops a loop even if the budget check were broken
 
 INSTRUCTIONS = {
-    ROUTER: ("You are the router of an IT operations platform. Read the incident and choose the next agent. "
-             "Known agents: investigation (checks the service and the runbooks), remediation. "
-             'Reply {"next": "<agent>"}.'),
+    # Offer only what ALLOWED_NEXT allows. When this text also named remediation, "please restart it" was enough for a
+    # small model to choose it, and we had to refuse an ordinary report.
+    ROUTER: ("You are the router of an IT operations platform. Every incident goes to the investigation agent first, "
+             "also when it asks for a restart or says that the problem is solved. The investigation checks the service "
+             'and the runbooks; nothing can be done before that. Reply {"next": "investigation"}.'),
     INVESTIGATION: ("You are the investigation agent. The facts give the service status checked by the platform. "
                     "The runbook chunks were retrieved for this incident. Decide whether remediation should consider "
                     "an action (next = remediation) or not (next = end), and list the ids of the chunks that support "
