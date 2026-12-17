@@ -10,6 +10,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | Foundation: Postgres + pgvector in Docker (image pinned by digest), hash-locked Python dependencies | supply chain checks | https://github.com/MAYANK25K/nexus-ai/pull/1 |
 | CI: tests, TRACE-01, bandit, semgrep, pip-audit, trivy, gitleaks, all actions pinned by SHA | CI workflow checks | https://github.com/MAYANK25K/nexus-ai/pull/2 |
 | Roles and forced row-level security (nexus_owner, nexus_app, nexus_auth) | RLS-01 to RLS-10 | https://github.com/MAYANK25K/nexus-ai/pull/4 |
+| Two companies in one database, shown step by step: `tools/two_companies.py` lets one company try to open, search, approve and change the data of the other (18 checks, also run in CI) | `test_two_companies_db.py` | https://github.com/MAYANK25K/nexus-ai/pull/49 |
 | Checkpoint gateway: encrypted state, UUID/code-only state, separate role | CKPT-01 to CKPT-08 | https://github.com/MAYANK25K/nexus-ai/pull/5 |
 | Job queue: SKIP LOCKED, leases, dead-letter, idempotency, column-level claim role | QUEUE-01 to QUEUE-04 | https://github.com/MAYANK25K/nexus-ai/pull/6 |
 | LangSmith privacy: allowlist projection, buffered-op scrub, fail closed | LS-01 to LS-06 | https://github.com/MAYANK25K/nexus-ai/pull/7 |
