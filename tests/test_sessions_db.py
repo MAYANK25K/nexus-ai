@@ -130,6 +130,23 @@ def test_sess01_password_change_revokes_every_session_and_issues_a_new_one(svc, 
     assert svc.authenticate(w.emp_email, PASSWORD) == FAILED and svc.authenticate(w.emp_email, NEW_PASSWORD).ok
 
 
+def test_sess01_password_and_sessions_change_together_or_not_at_all(svc, w, monkeypatch):
+    """If ending the sessions fails, the password stays as it was. Otherwise a thief's session would live on after the
+    owner changed the password because of that thief."""
+    link, audit = svc.request_reset(w.emp_email), svc._audit
+
+    def fails(c, chain, action, **kw):
+        if action == "SESSIONS_REVOKED":
+            raise RuntimeError("the database went away")
+        audit(c, chain, action, **kw)
+    monkeypatch.setattr(svc, "_audit", fails)
+    for attempt in (lambda: svc.change_password(w.emp_tok, PASSWORD, NEW_PASSWORD),
+                    lambda: svc.reset_password(link, NEW_PASSWORD)):
+        with pytest.raises(RuntimeError):
+            attempt()
+        assert svc.authenticate(w.emp_email, PASSWORD).ok and svc.authenticate(w.emp_email, NEW_PASSWORD) == FAILED
+
+
 def test_sess01_and_authz02_role_change(svc, w):
     with pytest.raises(IdentityError, match="FORBIDDEN"):
         svc.set_role(w.admin_tok, w.admin, "AUDITOR")  # their own role

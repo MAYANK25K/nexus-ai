@@ -127,15 +127,20 @@ class SessionService(IdentityService):
 
     def revoke_all_for_user(self, user_id: uuid.UUID, reason: str, tenant_id: uuid.UUID | None = None) -> int:
         with self._conn() as c, c.transaction():
-            rows = c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE user_id = %s AND revoked_at IS NULL "
-                             "AND (%s::uuid IS NULL OR tenant_id = %s::uuid) RETURNING tenant_id",
-                             (reason, user_id, tenant_id, tenant_id)).fetchall()
-            per_tenant = {}
-            for (tid,) in rows:
-                per_tenant[tid] = per_tenant.get(tid, 0) + 1
-            for tid, count in sorted(per_tenant.items(), key=str):
-                self._audit(c, tid, "SESSIONS_REVOKED", target_type="user", target_id=user_id,
-                            payload={"reason": reason, "count": count})
+            return self._end_sessions(c, user_id, reason, tenant_id)
+
+    def _end_sessions(self, c, user_id: uuid.UUID, reason: str, tenant_id: uuid.UUID | None = None) -> int:
+        """The same inside a transaction of the caller. Each audit entry locks the log of its tenant, so they are
+        written in a fixed order. Otherwise two of these could wait for each other forever."""
+        rows = c.execute("UPDATE sessions SET revoked_at = now(), revoked_reason = %s WHERE user_id = %s "
+                         "AND revoked_at IS NULL AND (%s::uuid IS NULL OR tenant_id = %s::uuid) RETURNING tenant_id",
+                         (reason, user_id, tenant_id, tenant_id)).fetchall()
+        per_tenant = {}
+        for (tid,) in rows:
+            per_tenant[tid] = per_tenant.get(tid, 0) + 1
+        for tid, count in sorted(per_tenant.items(), key=str):
+            self._audit(c, tid, "SESSIONS_REVOKED", target_type="user", target_id=user_id,
+                        payload={"reason": reason, "count": count})
         return len(rows)
 
     def rotate(self, raw: str, reason: str = "ROTATED") -> str:
@@ -161,8 +166,9 @@ class SessionService(IdentityService):
             if not passwords.verify_password(stored, old_password):
                 raise IdentityError(FAILED.code)
             c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (passwords.hash_password(new_password), info.user_id))
+            # In the same transaction: a new password with the thief still signed in would be a false comfort.
+            self._end_sessions(c, info.user_id, "PASSWORD_CHANGED")
             self._audit(c, info.tenant_id, "PASSWORD_CHANGED", actor_id=info.user_id, target_type="user", target_id=info.user_id)
-        self.revoke_all_for_user(info.user_id, "PASSWORD_CHANGED")
         return self.create_session(info.user_id, info.tenant_id)
 
     def set_role(self, actor_session: str, target_user_id: uuid.UUID, role: str) -> None:
@@ -219,6 +225,6 @@ class SessionService(IdentityService):
         with self._conn() as c, c.transaction():
             c.execute("UPDATE users SET password_hash = %s WHERE id = %s", (passwords.hash_password(new_password), user_id))
             self._audit(c, audit.PLATFORM_CHAIN, "PASSWORD_RESET", target_type="user", target_id=user_id)
-        self.revoke_all_for_user(user_id, "PASSWORD_RESET")
+            self._end_sessions(c, user_id, "PASSWORD_RESET")
         return True
 
