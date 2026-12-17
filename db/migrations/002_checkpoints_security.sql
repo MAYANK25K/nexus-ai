@@ -1,6 +1,5 @@
--- Step 4: lock down the checkpoint tables (decision D-01).
--- The tables are created by db/setup.py (using the saver's own migration) as nexus_owner.
--- This file runs afterwards, also as nexus_owner.
+-- Protect the LangGraph tables, which db/setup.py has just created. They have no tenant column, but our thread ids
+-- start with the tenant id and a colon, so the rule looks at that.
 GRANT USAGE ON SCHEMA checkpoints TO nexus_checkpoint;
 
 DO $$
@@ -20,9 +19,9 @@ BEGIN
     END LOOP;
 END $$;
 
--- Nobody else gets in. (They have no rights by default; this makes it explicit and repeatable.)
+-- The app role has no rights here by default. This also removes any that were added by hand.
 REVOKE ALL ON SCHEMA checkpoints FROM PUBLIC, nexus_app;
 REVOKE ALL ON ALL TABLES IN SCHEMA checkpoints FROM PUBLIC, nexus_app;
--- And the checkpoint role must not touch business tables.
+-- The other way round too: this role must not read the app's tables.
 REVOKE ALL ON SCHEMA app FROM nexus_checkpoint;
 REVOKE ALL ON ALL TABLES IN SCHEMA app FROM nexus_checkpoint;

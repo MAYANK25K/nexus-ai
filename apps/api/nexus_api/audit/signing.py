@@ -1,19 +1,10 @@
-"""Signed audit anchors (Phase 7, AUD-07, AUD-14; decisions D-15, D-35).
+"""Sign the hourly copies of the audit record, and check those signatures.
 
-The anchor writer signs every anchor record with an Ed25519 key (pycryptodome, already hash-locked; no new
-dependency). The signature covers the whole record, so the chain heads, the period and the key id cannot be changed
-without breaking it.
+The signature (Ed25519) covers the whole record. Whoever checks it needs the list of trusted public keys from the owner
+directly, never from the folder with the copies: a forger would simply put their own key next to the forged copy.
+tools/anchor_signing_key.py makes the key pair and the trust list, which looks like this:
 
-The key id is the first 16 hex characters of the key's fingerprint, SHA-256 of the raw 32-byte public key. A verifier
-never trusts a key because a record or an export carries it: it takes a trust list that the auditor obtained
-separately (published when the key was made), and rejects any anchor signed by a key that is not on that list.
-
-Settings for the writer (the private key never goes into the database or the repository):
-    NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE         PKCS#8 PEM file with the Ed25519 private key
-    NEXUS_AUDIT_ANCHOR_SIGNING_KEY_PASSPHRASE   its passphrase, if the PEM is encrypted
-Make a key and its trust-list entry with: python tools/anchor_signing_key.py keygen <folder>
-
-Trust list file (JSON): {"version": 1, "keys": [{"fingerprint": "<64 hex>", "public_key": "<base64 raw key>"}]}
+    {"version": 1, "keys": [{"fingerprint": "<64 hex>", "public_key": "<base64 of the 32 raw bytes>"}]}
 """
 import base64
 import binascii
@@ -26,20 +17,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-# (the B413 marks: bandit confuses pycryptodome, which is maintained, with the dead pyCrypto; see ops/crypto.py)
+# The B413 marks: bandit confuses pycryptodome, which is maintained, with the dead pyCrypto.
 from Crypto.PublicKey import ECC  # nosec B413
 from Crypto.Signature import eddsa  # nosec B413
 
 from nexus_api.audit.chain import canonical
 
 ALG = "ed25519"
-FINGERPRINT = re.compile(r"^[0-9a-f]{64}$")
+FINGERPRINT = re.compile(r"^[0-9a-f]{64}\Z")
 ANCHOR_KEY_ID = re.compile(r"^[0-9a-f]{16}$")
-SIG = re.compile(r"^[A-Za-z0-9+/]{86}==$")  # 64 bytes in base64
+SIG = re.compile(r"^[A-Za-z0-9+/]{86}==\Z")  # 64 bytes in base64
 
 
 class AnchorKeyError(Exception):
-    """A signing key or a trust list could not be loaded. Carries a short code only, never key material."""
+    """A key or a trust list could not be loaded. The text is only a code, never a part of the key."""
 
     def __init__(self, code: str):
         self.code = code
@@ -55,14 +46,14 @@ def key_id_for(public_raw: bytes) -> str:
 
 
 def signed_bytes(record: dict) -> bytes:
-    """What the signature covers: the canonical record without the signature itself."""
+    """What gets signed: everything except the signature itself."""
     return canonical({k: v for k, v in record.items() if k != "sig"})
 
 
 @dataclass(frozen=True)
 class AnchorSigner:
     key_id: str
-    _key: object  # an Ed25519 private key; never printed
+    _key: object  # the private key, left out of __repr__
 
     def __repr__(self) -> str:
         return f"AnchorSigner(key_id={self.key_id!r})"
@@ -79,7 +70,7 @@ class AnchorSigner:
 
     @classmethod
     def from_env(cls) -> Optional["AnchorSigner"]:
-        """None when no key is configured (the writer then writes unsigned records, which every verifier rejects)."""
+        """None if no key is set. A key that is set but broken is an error, not None."""
         path = os.environ.get("NEXUS_AUDIT_ANCHOR_SIGNING_KEY_FILE", "").strip()
         if not path:
             return None
@@ -97,7 +88,7 @@ class AnchorSigner:
         return {"fingerprint": fingerprint(self.public_raw), "public_key": base64.b64encode(self.public_raw).decode()}
 
     def sign(self, record: dict) -> dict:
-        """A signed copy of an anchor record (the input is not changed)."""
+        """Returns a signed copy; the record itself stays as it was."""
         signed = copy.deepcopy({k: v for k, v in record.items() if k != "sig"})
         signed.update({"signed": True, "alg": ALG, "key_id": self.key_id})
         signed["sig"] = base64.b64encode(eddsa.new(self._key, "rfc8032").sign(signed_bytes(signed))).decode()
@@ -105,8 +96,7 @@ class AnchorSigner:
 
 
 def load_trust_list(path) -> dict:
-    """key_id -> Ed25519 public key. The whole file is refused if any entry is malformed or its fingerprint does not
-    match its key, so a typo cannot quietly drop or add a key."""
+    """Returns {key id: public key}. One bad entry refuses the whole file, so a typo cannot quietly drop a key."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -119,6 +109,8 @@ def load_trust_list(path) -> dict:
             raise AnchorKeyError("TRUST_LIST_FORMAT")
         try:
             raw = base64.b64decode(str(entry.get("public_key", "")), validate=True)
+            if len(raw) != 32:  # the import below would also take an Ed448 key, which we never use
+                raise ValueError("not an Ed25519 key")
             key = eddsa.import_public_key(raw)
         except (ValueError, binascii.Error) as exc:
             raise AnchorKeyError("TRUST_LIST_KEY") from exc
@@ -131,8 +123,7 @@ def load_trust_list(path) -> dict:
 
 
 def check_signature(record, trusted: dict) -> Optional[str]:
-    """None if the record is signed by a key on the trust list, otherwise why not:
-    MALFORMED, UNSIGNED, UNKNOWN_ALG, UNTRUSTED_KEY or BAD_SIGNATURE."""
+    """None if a trusted key signed the record, otherwise a code that says why it is refused."""
     if not isinstance(record, dict):
         return "MALFORMED"
     if record.get("signed") is not True or "sig" not in record:

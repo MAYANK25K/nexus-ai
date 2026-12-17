@@ -1,13 +1,10 @@
-"""Encrypting backups so the server only needs the PUBLIC key.
+"""Encrypt backups so that this computer cannot read them back.
 
-How it works (hybrid encryption, the same idea as age or PGP):
-- every backup gets its own random 256-bit key and is encrypted with AES-GCM (this also detects tampering);
-- that small key is locked with the RSA PUBLIC key. Only the PRIVATE key, kept offline, can unlock it.
-So a stolen backup file, or a stolen server, cannot be read without the offline private key.
-The proposed tool in OPERATIONAL_SECURITY.md was `age`; this uses pycryptodome, which is already hash-locked,
-so there is no extra binary to install.
+Each backup gets its own random key and is encrypted with AES-GCM, which also notices any change. That key is then
+locked with an RSA public key. Only the private key, which is kept somewhere else, can unlock it. A thief who takes
+the whole server still cannot read the backups.
 """
-# (the four "nosec B413" marks below: bandit confuses pycryptodome, which is maintained, with the dead pyCrypto)
+# The B413 marks: bandit confuses pycryptodome, which is maintained, with the dead pyCrypto.
 from Crypto.Cipher import AES, PKCS1_OAEP  # nosec B413
 from Crypto.Hash import SHA256  # nosec B413
 from Crypto.PublicKey import RSA  # nosec B413
@@ -17,7 +14,7 @@ MAGIC = b"NEXUSBK1"
 
 
 def generate_keypair(passphrase: str, bits: int = 3072):
-    """Return (private_pem, public_pem). The private key is itself protected by the passphrase."""
+    """Returns (private_pem, public_pem). The private key is locked with the passphrase."""
     if not passphrase:
         raise ValueError("a passphrase is required for the private key")
     key = RSA.generate(bits)
@@ -30,7 +27,7 @@ def encrypt(data: bytes, public_pem: bytes) -> bytes:
     wrapped = PKCS1_OAEP.new(RSA.import_key(public_pem), hashAlgo=SHA256).encrypt(data_key)
     header = MAGIC + len(wrapped).to_bytes(2, "big") + wrapped
     cipher = AES.new(data_key, AES.MODE_GCM)
-    cipher.update(header)  # the header is authenticated too
+    cipher.update(header)  # not secret, but nobody may change it
     ciphertext, tag = cipher.encrypt_and_digest(data)
     return header + cipher.nonce + tag + ciphertext
 
@@ -45,4 +42,4 @@ def decrypt(blob: bytes, private_pem: bytes, passphrase: str) -> bytes:
     data_key = PKCS1_OAEP.new(RSA.import_key(private_pem, passphrase=passphrase), hashAlgo=SHA256).decrypt(wrapped)
     cipher = AES.new(data_key, AES.MODE_GCM, nonce=nonce)
     cipher.update(header)
-    return cipher.decrypt_and_verify(ciphertext, tag)  # raises ValueError if anything was changed
+    return cipher.decrypt_and_verify(ciphertext, tag)  # ValueError if anything was changed

@@ -1,16 +1,23 @@
-"""Step 3 checks: tenant isolation inside the database itself (RLS-DB and RLS-POOL).
+"""One company must never see the rows of another, even if the app forgets a WHERE.
 
-These run as the real runtime role, nexus_app, with plain SQL. If the database is not
-reachable they are skipped on your laptop; in CI (REQUIRE_DB=1) they must run.
+Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=1 as in CI.
+They log in as nexus_app, the role of the running app, and use plain SQL.
 """
 import os
+import re
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 
 import psycopg
 import pytest
 
-from db.conn import connect_admin, connect_app, load_env
+from db.conn import connect, connect_admin, connect_app, load_env
+from db.setup import migration_files
 from db.setup import run as run_setup
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture(scope="module")
@@ -19,9 +26,9 @@ def conn():
     try:
         run_setup()
         c = connect_app()
-        # autocommit: each `with conn.transaction()` below is then a REAL transaction, not a savepoint.
+        # With autocommit, each `with conn.transaction()` below is a real transaction and not a savepoint.
         c.autocommit = True
-    except Exception as exc:  # database not running or .env incomplete
+    except Exception as exc:
         if os.environ.get("REQUIRE_DB") == "1":
             raise
         pytest.skip(f"database not available: {exc}")
@@ -70,14 +77,14 @@ def test_tenant_sees_only_its_own_rows(conn):
 
 
 def test_missing_context_returns_no_rows(conn):
-    # RLS-POOL: a connection with no tenant context must see nothing, even though rows exist.
+    # Nobody said which tenant this is, so nothing may be visible.
     add_doc(conn, uuid.uuid4(), "exists")
     with conn.transaction():
         assert conn.execute("SELECT count(*) FROM documents").fetchone()[0] == 0
 
 
 def test_context_does_not_leak_to_the_next_transaction(conn):
-    # RLS-POOL: the same pooled connection is reused; the tenant setting must not survive.
+    # Connections are reused, so the tenant of the last transaction must be forgotten.
     a = uuid.uuid4()
     add_doc(conn, a, "mine")
     assert count_visible(conn, a) == 1
@@ -115,7 +122,7 @@ def test_cannot_move_a_row_to_another_tenant(conn):
 
 
 def test_runtime_role_cannot_change_the_rules(conn):
-    # The app must not be able to switch the protection off.
+    # An attacker inside the app must not be able to switch the protection off.
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         with conn.transaction():
             conn.execute("DROP POLICY tenant_isolation ON app.documents")
@@ -128,9 +135,44 @@ def test_runtime_role_cannot_change_the_rules(conn):
 
 
 def test_admin_connection_is_only_for_setup(conn):
-    # The bootstrap superuser exists, but nothing in the runtime path uses it.
+    # Shows that connect_admin really is the superuser, so the tests above mean something.
     admin = connect_admin()
     try:
         assert admin.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user").fetchone()[0] is True
     finally:
         admin.close()
+
+
+def test_setup_applies_every_migration_on_an_empty_database_and_can_run_again(conn):
+    """021 once lay in the folder and was never applied, and nobody noticed. So compare what the files create with what
+    is really there."""
+    files = sorted((ROOT / "db" / "migrations").glob("*.sql"))
+    wanted = set()
+    for path in files:
+        sql = re.sub(r"--[^\n]*", "", path.read_text(encoding="utf-8"))
+        wanted |= {name.split(".")[-1] for name in
+                   re.findall(r"CREATE (?:TABLE|(?:UNIQUE )?INDEX) IF NOT EXISTS ([\w.]+)", sql)}
+    assert {"documents", "audit_events_target"} <= wanted
+    name = f"nexus_fresh_{uuid.uuid4().hex[:8]}"
+    with connect_admin() as a:
+        a.autocommit = True
+        a.execute(f"CREATE DATABASE {name}")  # our own random name
+    try:
+        for _ in range(2):
+            r = subprocess.run([sys.executable, "-m", "db.setup"], env=dict(os.environ, POSTGRES_DB=name), cwd=ROOT,
+                               capture_output=True, text=True, timeout=120)
+            assert r.returncode == 0, r.stderr[-800:]
+        with connect(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"], name) as c:
+            there = {row[0] for row in c.execute("SELECT c.relname FROM pg_class c JOIN pg_namespace n "
+                                                 "ON n.oid = c.relnamespace WHERE n.nspname = 'app'")}
+        assert wanted - there == set()
+    finally:
+        with connect_admin() as a:
+            a.autocommit = True
+            a.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
+def test_every_migration_file_has_its_own_number():
+    names = [p.name for p in migration_files()]
+    assert all(re.fullmatch(r"\d{3}_[a-z0-9_]+\.sql", n) for n in names)
+    assert len({n[:3] for n in names}) == len(names), "two files with one number have no clear order"

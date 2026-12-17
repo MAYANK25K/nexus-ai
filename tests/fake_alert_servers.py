@@ -1,4 +1,4 @@
-"""Tiny fake GitHub API and fake SMTP server, so alert tests need no internet and no real accounts."""
+"""A tiny fake GitHub and a fake mail server, so the alert tests need no internet and no accounts."""
 import json
 import socketserver
 import threading
@@ -31,7 +31,7 @@ class FakeGitHub:
 
 
 class FakeSMTP:
-    """Understands just enough SMTP (EHLO, MAIL, RCPT, DATA, QUIT) to receive one message."""
+    """Knows just enough of the mail protocol to receive one message."""
 
     def __init__(self):
         self.messages, outer = [], self

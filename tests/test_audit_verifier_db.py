@@ -1,13 +1,10 @@
-"""Phase 7: AUD-07 and AUD-08 against a real PostgreSQL (decision D-35).
+"""Two promises on a real PostgreSQL.
 
-AUD-07: an insider with database access AND the real audit key rewrites a whole chain (every hash and MAC
-recomputed). chain.verify finds nothing; the comparison with the signed anchors does.
-AUD-08: the database goes through the real encrypted backup and restore path (ops/backup.py, ops/pg.py) into a
-scratch database, and the restored audit tables verify against the anchors.
+An insider who has the database and the real audit key rewrites history: only the signed copies can show it. And the
+audit record still matches those copies after it went through an encrypted backup and a restore.
 
-Every check is limited to the test's own chain, so events left by other tests (other random audit keys) do not matter.
-Skipped without the database unless REQUIRE_DB=1. The restore test also needs pg_dump/pg_restore of the server's major
-version; outside CI a mismatch (for example version 18 tools against the version 16 server) skips it.
+Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=1 as in CI.
+The restore test also needs pg_dump and pg_restore of the same major version as the server, or it is skipped outside CI.
 """
 import os
 import re
@@ -53,7 +50,7 @@ def cid(env):
     chain_id = uuid.uuid4()
     yield chain_id
     with connect_admin() as a:
-        a.execute("SET session_replication_role = replica")  # superuser only: lets the test clean up its own chain
+        a.execute("SET session_replication_role = replica")  # switches the insert-only trigger off, superuser only
         a.execute("DELETE FROM app.audit_events WHERE chain_id = %s", (chain_id,))
         a.execute("DELETE FROM app.audit_chain_heads WHERE chain_id = %s", (chain_id,))
 
@@ -83,7 +80,7 @@ def write(keys, chain_id, n):
 
 
 def write_anchor(keys, store, signer):
-    """One real anchor run as the writer role. The state row is left healthy for the other tests."""
+    """One real run. It has to succeed, so it also leaves the state healthy for the other tests."""
     with auth_conn() as c:
         result = anchor.run_anchor(c, keys, store, AlertChannel(), sleep=lambda s: None, signer=signer)
     assert result.ok
@@ -91,9 +88,9 @@ def write_anchor(keys, store, signer):
 
 
 def insider_rewrite(keys, chain_id, dbname=""):
-    """What an insider with the database AND the audit key can do: rewrite every event and recompute both chains."""
+    """Change every event of a chain and recompute both fingerprints with the real key."""
     with connect(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"], dbname) as a:
-        a.execute("SET session_replication_role = replica")  # also disables the insert-only trigger
+        a.execute("SET session_replication_role = replica")  # switches the insert-only trigger off
         rows = a.execute("SELECT seq, occurred_at, actor_id, target_type, target_id, correlation_id, payload_sha256, "
                          "key_id FROM app.audit_events WHERE chain_id = %s ORDER BY seq", (chain_id,)).fetchall()
         prev_hash = prev_mac = chain.GENESIS
@@ -124,13 +121,12 @@ def status(report, chain_id):
     return next(c for c in report.chains if c.chain_id == chain_id)
 
 
-# ---- AUD-07 ---------------------------------------------------------------------------------------------------
 def test_aud07_whole_chain_rewrite_with_the_real_key_fails_against_the_anchors(keys, cid, signer, tmp_path):
     write(keys, cid, 4)
     write_anchor(keys, anchor.DirectoryAnchorStore(tmp_path), signer)
     written = anchor.DirectoryAnchorStore(tmp_path).read_all()
     assert written and all(r["signed"] is True and r["key_id"] == signer.key_id for r in written)
-    write(keys, cid, 2)  # newer events, not anchored yet
+    write(keys, cid, 2)  # newer than the copy
     trusted = {signer.key_id: signing.eddsa.import_public_key(signer.public_raw)}
 
     before = check(tmp_path, trusted, cid)
@@ -139,7 +135,7 @@ def test_aud07_whole_chain_rewrite_with_the_real_key_fails_against_the_anchors(k
 
     insider_rewrite(keys, cid)
     with auth_conn() as c:
-        assert chain.verify(c, keys, cid) == []  # control: the rewrite is internally perfect, the old check sees nothing
+        assert chain.verify(c, keys, cid) == []  # the chain alone cannot tell
     after = check(tmp_path, trusted, cid, keys=keys)
     assert [(f.seq, f.code) for f in after.findings] == [(4, "ANCHOR_HASH_MISMATCH")]
     assert after.exit_code == verifier.EXIT_TAMPERED
@@ -154,7 +150,7 @@ def test_aud07_cutting_off_anchored_events_is_caught(keys, cid, signer, tmp_path
         a.execute("UPDATE app.audit_chain_heads h SET last_seq = 2, last_hash = e.event_hash, last_mac = e.mac "
                   "FROM app.audit_events e WHERE h.chain_id = %s AND e.chain_id = h.chain_id AND e.seq = 2", (cid,))
     with auth_conn() as c:
-        assert chain.verify(c, keys, cid) == []  # head moved back too, so only the anchor can tell
+        assert chain.verify(c, keys, cid) == []  # the head was moved back as well
     trusted = {signer.key_id: signing.eddsa.import_public_key(signer.public_raw)}
     assert [f.code for f in check(tmp_path, trusted, cid).findings] == ["ANCHORED_EVENT_MISSING"]
 
@@ -171,7 +167,7 @@ def test_aud07_command_line_exit_codes(keys, cid, signer, tmp_path):
     assert ok.returncode == 0, ok.stderr
     assert f"chain={cid} events=2 last anchored seq=2 unanchored_events=0" in ok.stdout
 
-    wrong = cli(anchors, write_trust(tmp_path / "other.json", other), cid)  # anchors signed by a key not on the list
+    wrong = cli(anchors, write_trust(tmp_path / "other.json", other), cid)  # signed by a key that is not on the list
     assert wrong.returncode == 4 and "code=UNTRUSTED_KEY" in wrong.stderr
 
     insider_rewrite(keys, cid)
@@ -187,10 +183,9 @@ def test_unsigned_anchor_from_a_writer_without_a_key_is_rejected(keys, cid, sign
     assert {r.code for r in rep.rejected} == {"UNSIGNED"} and rep.exit_code == verifier.EXIT_ANCHORS
 
 
-# ---- AUD-08 ---------------------------------------------------------------------------------------------------
 def pg_tools_or_skip(pg: PgSettings) -> None:
     if os.environ.get("CI"):
-        return  # CI installs matching client tools and must run this test
+        return  # CI has the right tools, so it must not skip
     if pg.mode != "local":
         pytest.skip("restore test runs with NEXUS_PG_MODE=local (CI)")
     try:
@@ -215,17 +210,17 @@ def test_aud08_audit_tables_restored_from_backup_verify_against_the_anchors(keys
 
     private, public = crypto.generate_keypair("restore-test")
     backup = run_backup(pg, public, tmp_path / "backups")
-    scratch = "nexus_auditrestore_" + uuid.uuid4().hex[:10]  # generated here, never user input
+    scratch = "nexus_auditrestore_" + uuid.uuid4().hex[:10]  # random, no user input
     with connect(pg.user, pg.password, "postgres") as admin:
         admin.autocommit = True
-        admin.execute(f'CREATE DATABASE "{scratch}"')  # nosemgrep  (identifier generated above)
+        admin.execute(f'CREATE DATABASE "{scratch}"')  # nosemgrep  (our own random name)
     try:
         pg.restore(crypto.decrypt(backup.read_bytes(), private, "restore-test"), scratch)
         restored = check(anchors, trusted, cid, dbname=scratch, keys=keys)
         assert restored.findings == [] and restored.exit_code == verifier.EXIT_OK
         assert status(restored, cid).last_anchored_seq == 3
 
-        insider_rewrite(keys, cid, scratch)  # control: the same check on the restored copy does catch a rewrite
+        insider_rewrite(keys, cid, scratch)  # the check works on the copy too
         assert [f.code for f in check(anchors, trusted, cid, dbname=scratch).findings] == ["ANCHOR_HASH_MISMATCH"]
     finally:
         with connect(pg.user, pg.password, "postgres") as admin:

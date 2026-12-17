@@ -1,7 +1,8 @@
-"""Phase 2b: AUD-12, the audit anchor writer, against a real PostgreSQL.
+"""The hourly copy of the audit record: retries, alerts and the pause after 6 hours.
 
-The anchor state is one global row, so every test sets it explicitly and leaves it healthy. Time is moved by writing
-last_success_at in SQL or by passing `now`, never by sleeping. Skipped without the database unless REQUIRE_DB=1.
+Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=1 as in CI.
+The state is one row for the whole system, so every test sets it first and leaves it healthy. Nothing here sleeps:
+time is moved in SQL or with `now`.
 """
 import os
 import subprocess
@@ -45,7 +46,7 @@ def env():
 
 
 def set_state(success_ago=timedelta(0), created_ago=timedelta(0), paused=False):
-    """Move the clock in SQL: last success and install time are set this long before now(). None = never anchored."""
+    """Pretend the last good copy was this long ago. success_ago=None means there never was one."""
     with connect_admin() as a:
         a.execute("UPDATE app.audit_anchor_state SET last_success_at = now() - %s::interval, "
                   "created_at = now() - %s::interval, first_failure_at = NULL, paused = %s",
@@ -54,7 +55,7 @@ def set_state(success_ago=timedelta(0), created_ago=timedelta(0), paused=False):
 
 @pytest.fixture
 def healthy(env):
-    with connect_admin() as a:  # periods are per hour, so earlier runs in the same hour would hide this test's result
+    with connect_admin() as a:  # an earlier run in the same hour would hide the result of this test
         a.execute("DELETE FROM app.audit_anchor_runs")
     set_state()
     yield
@@ -84,7 +85,7 @@ def auth_conn():
 
 
 def app_paused(now=None) -> bool:
-    with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:  # the future execution worker's role
+    with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"]) as c:  # the role of the worker that asks
         c.autocommit = True
         return anchor.high_risk_executions_paused(c, now)
 
@@ -103,7 +104,6 @@ def run(store, gh_server, keys, **kw):
     return result, sleeps
 
 
-# ---- success ------------------------------------------------------------------------------------------------
 def test_aud12_success_writes_every_chain_head_outside_the_database(healthy, keys, gh, tmp_path):
     cid = uuid.uuid4()
     with auth_conn() as c:
@@ -124,20 +124,19 @@ def test_aud12_success_writes_every_chain_head_outside_the_database(healthy, key
     assert heads[str(cid)] == {"chain_id": str(cid), "seq": 3, "event_hash": mine[2], "mac": mine[3]}
     assert len(record["heads"]) == len(db_heads) == result.chains
     assert status == ("OK", 1, len(db_heads), None) and last_success
-    assert gh.issues == [] and platform_events(result.run_id) == []  # a healthy run is quiet
+    assert gh.issues == [] and platform_events(result.run_id) == []  # nothing to report when all is well
 
 
-# ---- AUD-12 (1) to (4): failure ------------------------------------------------------------------------------
 def test_aud12_failed_write_is_retried_audited_alerted_and_marks_the_period_unanchored(healthy, keys, gh):
     store = FailingStore()
     result, sleeps = run(store, gh, keys)
     assert not result.ok and result.error_code == "REMOTE_DOWN" and result.alerts_delivered
-    assert store.calls == anchor.MAX_ATTEMPTS == result.attempts and sleeps == [2.0, 4.0, 8.0]  # (3) bounded backoff
-    events = platform_events(result.run_id)  # (1) audited on the platform chain, ids/codes/ints only
+    assert store.calls == anchor.MAX_ATTEMPTS == result.attempts and sleeps == [2.0, 4.0, 8.0]
+    events = platform_events(result.run_id)
     assert events == [("ANCHOR_FAILED", {"code": "REMOTE_DOWN", "attempts": anchor.MAX_ATTEMPTS, "chains": result.chains})]
-    assert len(gh.issues) == 1 and gh.issues[0]["title"] == "[SEV2] Audit anchor write failed"  # (2) alert
+    assert len(gh.issues) == 1 and gh.issues[0]["title"] == "[SEV2] Audit anchor write failed"
     assert "sev2" in gh.issues[0]["labels"] and f"run={result.run_id} code=REMOTE_DOWN" in gh.issues[0]["body"]
-    with connect("nexus_audit_verify", os.environ["NEXUS_AUDIT_VERIFY_PASSWORD"]) as v:  # (4) visible to the verifier
+    with connect("nexus_audit_verify", os.environ["NEXUS_AUDIT_VERIFY_PASSWORD"]) as v:
         v.autocommit = True
         periods = anchor.unanchored_periods(v)
         period = v.execute("SELECT period_start, period_end FROM app.audit_anchor_runs WHERE run_id = %s",
@@ -157,7 +156,6 @@ def test_aud12_a_later_success_in_the_same_period_anchors_it(healthy, keys, gh, 
     assert [a for a, _ in platform_events(good.run_id)] == ["ANCHOR_RESUMED"]
 
 
-# ---- AUD-12 (5) and (6): pause after 6 hours, resume on success -----------------------------------------------
 def test_aud12_six_hours_without_success_pauses_and_a_success_resumes(healthy, keys, gh, tmp_path):
     set_state(timedelta(hours=6, minutes=1))
     assert app_paused(), "the age alone pauses, even before the writer notices"
@@ -169,7 +167,7 @@ def test_aud12_six_hours_without_success_pauses_and_a_success_resumes(healthy, k
                                                "[SEV1] High and critical executions paused: no audit anchor for 6 hours"]
     with connect_admin() as a:
         assert a.execute("SELECT paused, first_failure_at IS NOT NULL FROM app.audit_anchor_state").fetchone() == (True, True)
-    again, _ = run(FailingStore(), gh, keys)  # still failing: still paused, not paused twice
+    again, _ = run(FailingStore(), gh, keys)  # the pause is announced only once
     assert again.paused and not again.newly_paused
     assert [a for a, _ in platform_events(again.run_id)] == ["ANCHOR_FAILED"]
 
@@ -203,16 +201,16 @@ def test_aud12_injected_clock_pauses_without_sleeping(healthy, keys, gh):
 
 
 def test_aud12_a_writer_that_stopped_running_still_pauses(healthy):
-    set_state(timedelta(hours=7), paused=False)  # no runs recorded at all
+    set_state(timedelta(hours=7), paused=False)  # the writer is dead: no runs at all
     assert app_paused()
     set_state(None, timedelta(hours=7))  # installed 7 hours ago, never anchored
     assert app_paused()
-    set_state(None)  # fresh install: 6 hours of grace
+    set_state(None)  # just installed: 6 hours to get going
     assert not app_paused()
 
 
 def test_missing_state_row_or_unreadable_state_counts_as_paused(healthy):
-    with connect("nexus_job_claim", os.environ["NEXUS_JOB_CLAIM_PASSWORD"]) as c:  # no grant on the state table
+    with connect("nexus_job_claim", os.environ["NEXUS_JOB_CLAIM_PASSWORD"]) as c:  # this role may not read the state
         c.autocommit = True
         assert anchor.high_risk_executions_paused(c) is True
     with connect_admin() as a:
@@ -224,7 +222,7 @@ def test_missing_state_row_or_unreadable_state_counts_as_paused(healthy):
             a.execute("INSERT INTO app.audit_anchor_state (id) VALUES (true) ON CONFLICT DO NOTHING")
 
 
-# ---- least privilege -----------------------------------------------------------------------------------------
+# Least privilege
 def test_only_the_writer_changes_anchor_state_and_nobody_deletes_runs(healthy, keys, gh):
     result, _ = run(FailingStore(), gh, keys)
     for user, pw in (("nexus_app", "NEXUS_APP_PASSWORD"), ("nexus_audit_verify", "NEXUS_AUDIT_VERIFY_PASSWORD"),
@@ -247,7 +245,7 @@ def test_only_the_writer_changes_anchor_state_and_nobody_deletes_runs(healthy, k
         assert a.execute("SELECT status FROM app.audit_anchor_runs WHERE run_id = %s", (result.run_id,)).fetchone() == ("FAILED",)
 
 
-# ---- command line --------------------------------------------------------------------------------------------
+# Command line
 def cli(**env):
     return subprocess.run([sys.executable, str(ROOT / "tools" / "write_audit_anchor.py"), "--base-delay", "0"],
                           capture_output=True, text=True, timeout=120,
