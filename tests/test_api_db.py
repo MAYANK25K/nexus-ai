@@ -288,6 +288,18 @@ def test_auth04_account_is_blocked_after_five_failures_even_with_the_right_passw
     assert w.browser().login(email).status_code == 200, "the window passes"
 
 
+def test_auth04_old_failures_are_deleted_and_recent_ones_stay(w):
+    old, recent = (uuid.uuid4().hex * 2 for _ in range(2))
+    with connect_admin() as a:
+        for key, age in ((old, "25 hours"), (recent, "14 minutes")):
+            a.execute("INSERT INTO app.auth_attempts (kind, key_hash, created_at) "
+                      "VALUES ('LOGIN_IP', %s, now() - %s::interval)", (key, age))
+    w.app.state.limiter.fail("LOGIN_IP", "198.51.100.7")
+    with connect_admin() as a:
+        left = a.execute("SELECT key_hash FROM app.auth_attempts WHERE key_hash = ANY(%s)", ([old, recent],)).fetchall()
+    assert left == [(recent,)]
+
+
 def test_auth04_ip_is_blocked_after_five_failures_across_accounts(w):
     email, _ = w.user("EMPLOYEE")
     b = w.browser()

@@ -34,11 +34,9 @@ class RateLimiter(IdentityService):
     def fail(self, kind: str, value: str) -> None:
         with self._conn() as c:
             c.execute("INSERT INTO auth_attempts (kind, key_hash) VALUES (%s, %s)", (kind, key_hash(kind, value)))
+            # Tidied up here, so the table cannot grow forever and needs no job of its own.
+            c.execute("DELETE FROM auth_attempts WHERE created_at < now() - interval '1 day'")
 
     def clear(self, kind: str, value: str) -> None:
         with self._conn() as c:
             c.execute("DELETE FROM auth_attempts WHERE key_hash = %s", (key_hash(kind, value),))
-
-    def prune(self) -> int:
-        with self._conn() as c:
-            return c.execute("DELETE FROM auth_attempts WHERE created_at < now() - interval '1 day'").rowcount

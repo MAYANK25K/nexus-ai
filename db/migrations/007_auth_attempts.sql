@@ -12,5 +12,6 @@ ALTER TABLE app.auth_attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.auth_attempts FORCE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS auth_all ON app.auth_attempts;
 CREATE POLICY auth_all ON app.auth_attempts TO nexus_auth USING (true) WITH CHECK (true);
--- DELETE is allowed here, unlike in the other sign-in tables: a right password clears the failures of that account.
+-- DELETE is allowed here, unlike in the other sign-in tables: a right password clears the failures of that account, and
+-- failures older than a day are removed.
 GRANT SELECT, INSERT, DELETE ON app.auth_attempts TO nexus_auth;
