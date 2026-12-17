@@ -289,7 +289,7 @@ are the most important, in plain words:
 
 ## 8. How we know it works
 
-**Tests.** Over 750 automatic tests check the server, many of them against a real database, and 26 check the website.
+**Tests.** Over 850 automatic tests check the server, many of them against a real database, and 26 check the website.
 
 **Breaking it on purpose.** A test that is always green proves nothing. So for each important rule, we broke the rule in
 the code, and looked whether a test failed. Then we put the code back. When no test failed, we had found a hole in the

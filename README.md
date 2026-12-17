@@ -83,7 +83,7 @@ Everybody has their own page and sees only what they need.
 | Signing in with a password and a code from your phone | The broken service. It lives inside the program |
 | The approval, the one-time rule and the record | The AI, until you switch on a real one. Before that, a set of simple rules plays its part |
 | The database that keeps companies apart | E-mails. NEXUS only notes that it would send one |
-| The automatic tests, more than 750 | |
+| The automatic tests, more than 850 | |
 
 Also good to know: nobody outside the project has checked its security yet, and the protected copies of the record are on
 the same computer in this demo. The full list is in [Project status](docs/PROJECT_STATUS.md).
