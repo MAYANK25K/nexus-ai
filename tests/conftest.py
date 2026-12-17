@@ -1,5 +1,8 @@
-"""Shared test setup. Real settings come from .env when present. CI has no .env, so the tests use one fixed key that
-only tests know: a random key per run made a second run on the same database fail (old events, MAC_MISMATCH)."""
+"""Shared test setup: settings come from .env if there is one.
+
+CI has none, so the tests fall back to a fixed audit key. It must not be random: on the second run against the same
+database the events of the first run would look forged.
+"""
 import hashlib
 import os
 

@@ -1,7 +1,7 @@
-"""The identity module: users, tenants, memberships and login (AUTH-02).
+"""Users, tenants (organisations), who belongs where, and the password check.
 
-It connects as nexus_auth, which can touch ONLY the identity tables and the audit chains. Every change writes an audit
-event in the same transaction (step 2.5).
+This code connects as the database role nexus_auth. That role sees every tenant, because at login no tenant is known
+yet, but it can open only the identity tables and the audit log. Every change and its audit event share a transaction.
 """
 import os
 import re
@@ -14,20 +14,23 @@ from db.conn import connect
 from nexus_api.audit import chain as audit
 from nexus_api.identity import passwords
 
-EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]{1,189}\.[^@\s]{2,}$")
+EMAIL = re.compile(r"^[^@\s\x00]{1,64}@[^@\s\x00]{1,189}\.[^@\s\x00]{2,}$")  # PostgreSQL cannot store \x00 in text
 ROLES = {"EMPLOYEE", "IT_OPERATOR", "MANAGER", "ORG_ADMIN", "AUDITOR"}
 
 
 class IdentityError(Exception):
-    """Carries a code such as EMAIL_INVALID. Never a password, hash or someone else's data."""
+    """The text is a code such as EMAIL_INVALID. It is sent to the browser, so never put data into it."""
 
 
 @dataclass(frozen=True)
 class LoginResult:
     ok: bool
     user_id: uuid.UUID | None = None
-    memberships: tuple = field(default_factory=tuple)  # ((tenant_id, ROLE), ...)
-    code: str = ""  # on failure ALWAYS "INVALID_CREDENTIALS": the same for unknown email, wrong password and disabled user
+    memberships: tuple = field(default_factory=tuple)  # ((tenant_id, role), ...)
+    code: str = ""
+
+
+# The one answer for an unknown email, a wrong password and a disabled user, so nobody can find out who has an account.
 
 
 FAILED = LoginResult(ok=False, code="INVALID_CREDENTIALS")
@@ -85,7 +88,7 @@ class IdentityService:
             self._audit(c, audit.PLATFORM_CHAIN, "USER_DISABLED", target_type="user", target_id=user_id)
 
     def authenticate(self, email: str, password: str) -> LoginResult:
-        """Same answer and the same hashing work whether the email exists or not (AUTH-02)."""
+        """Every way to fail gives the same answer after the same amount of hashing."""
         try:
             email = normalize_email(email)
         except IdentityError:

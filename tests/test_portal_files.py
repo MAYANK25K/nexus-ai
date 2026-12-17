@@ -1,4 +1,4 @@
-"""The built portals are served from our own origin with a strict browser policy (WEB-03, D-38). No database needed."""
+"""The built React site is served from our own address with a strict browser policy (WEB-03). No database needed."""
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient

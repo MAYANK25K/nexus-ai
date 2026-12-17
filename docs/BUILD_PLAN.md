@@ -1,6 +1,6 @@
 # Build Plan
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## The benchmark workflow
 Employee reports an incident, agents investigate, a recommendation cites its evidence, a person approves, the worker runs a simulated action, the result is verified, and the audit log records it. Every phase either builds this path or makes it better. V1 scope is unchanged.
@@ -81,6 +81,6 @@ More agents, roles or integrations, a monitoring dashboard product, a workflow b
 |---|---|
 | D-13: independent backup and anchor storage | Phase 7 |
 | D-14: LangSmith staging region | Before the account is created |
-| D-20: UI direction (on hold) | Phase 6; plain forms are enough before it |
+| D-20: UI direction | Decided; the five portals are built (PROJECT_STATUS.md) |
 | Docker Desktop runs on your laptop; keep Ollama as default | Phase 1, step 1 |
 | NEXUS AI is a widely used name | Before anything public |

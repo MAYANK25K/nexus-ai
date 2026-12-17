@@ -1,4 +1,4 @@
-"""Small helper: read database settings from the environment (or from the local .env file)."""
+"""Where the database settings come from, and small helpers to connect."""
 import os
 from pathlib import Path
 
@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def load_env(path: Path = ROOT / ".env") -> None:
-    """Copy KEY=VALUE lines from .env into os.environ, without overriding real environment variables."""
+    """Read KEY=VALUE lines from .env. A variable that is already set in the environment wins."""
     if not path.exists():
         return
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -36,7 +36,7 @@ def connect(user: str, password: str, dbname: str = "") -> psycopg.Connection:
 
 
 def conninfo_for(user: str, password: str) -> str:
-    """A connection string for pools (psycopg_pool wants a string)."""
+    """The same settings as one string, which is what a connection pool wants. It holds the password: never log it."""
     return psycopg.conninfo.make_conninfo(**kwargs_for(user, password))
 
 
@@ -46,12 +46,12 @@ def admin_kwargs() -> dict:
 
 
 def connect_admin() -> psycopg.Connection:
-    """The bootstrap superuser from docker-compose. Used ONLY by setup, never by the app."""
+    """The superuser. Row security does not apply to it, so only setup, backups and tests may use it."""
     load_env()
     return connect(os.environ.get("POSTGRES_USER", "nexus_admin"), os.environ["POSTGRES_PASSWORD"])
 
 
 def connect_app() -> psycopg.Connection:
-    """The runtime role: what the API and worker will use."""
+    """The role of the running app, which only sees the rows of the current tenant."""
     load_env()
     return connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"])

@@ -1,4 +1,4 @@
-"""Phase 2b: audit anchor store and retry rules (AUD-12). No database."""
+"""Writing the hourly copy to a folder, and trying again when that fails. No database needed."""
 import json
 import os
 import uuid
@@ -41,7 +41,7 @@ def test_directory_store_appends_one_fsynced_json_line_per_run(tmp_path, monkeyp
     store.write(first)
     store.write(second)
     lines = (tmp_path / "anchors-2026-12-15.jsonl").read_text(encoding="ascii").splitlines()
-    assert [json.loads(x) for x in lines] == [first, second]  # appended, never overwritten
+    assert [json.loads(x) for x in lines] == [first, second]  # the second write did not replace the first
     assert len(synced) >= 2, "every write must be fsynced before it counts as anchored"
     assert store.read_all() == [first, second]
 
@@ -53,6 +53,21 @@ def test_directory_store_skips_a_torn_last_line(tmp_path):
     with open(tmp_path / "anchors-2026-12-15.jsonl", "a", encoding="ascii") as f:
         f.write('{"v":1,"run_id":"trunc')
     assert store.read_all() == [rec]
+
+
+def test_a_torn_line_does_not_swallow_the_next_record(tmp_path, monkeypatch):
+    store = anchor.DirectoryAnchorStore(tmp_path)
+    first, second = anchor.build_record(uuid.uuid4(), AT, HEADS), anchor.build_record(uuid.uuid4(), AT, HEADS)
+    real_write, calls = os.write, []
+
+    def disk_full_once(fd, data):
+        calls.append(len(data))
+        return real_write(fd, data[:20] if len(calls) == 1 else data)
+
+    monkeypatch.setattr(anchor.os, "write", disk_full_once)
+    assert anchor.write_with_retry(store, first, sleep=lambda s: None) == (True, 2, None)
+    store.write(second)
+    assert store.read_all() == [first, second], "a run that says OK must have left a readable record"
 
 
 def test_directory_store_fails_closed_when_unset_or_missing(tmp_path, monkeypatch):

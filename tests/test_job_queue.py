@@ -1,7 +1,7 @@
-"""Step 5 checks: QUEUE-01 to QUEUE-04 and the load target from decision D-18.
+"""The job queue against a real PostgreSQL: no job is lost, none is handed out twice, and a worker that dies does not
+keep its job forever.
 
-Real PostgreSQL needed. Skipped on your laptop if the database is off; must run in CI (REQUIRE_DB=1).
-"""
+Without a database these tests are skipped. CI sets REQUIRE_DB=1, then a missing database is an error."""
 import os
 import threading
 import time
@@ -14,7 +14,7 @@ from db.conn import connect, connect_admin, conninfo_for, load_env
 from db.setup import run as run_setup
 from nexus_api.job_queue import JobQueue
 
-TARGET_JOBS_PER_SECOND = 10  # D-18: ten times the proposed V1 peak of 1
+TARGET_JOBS_PER_SECOND = 10  # ten times the load we expect
 
 
 @pytest.fixture(scope="module")
@@ -32,7 +32,7 @@ def env():
 
 @pytest.fixture
 def queue(env):
-    with connect_admin() as admin:  # clean slate: other tests' leftovers must not be claimed here
+    with connect_admin() as admin:  # jobs left over from other tests must not be handed out here
         admin.execute("TRUNCATE app.jobs")
     dead = []
     q = JobQueue(conninfo_for("nexus_app", os.environ["NEXUS_APP_PASSWORD"]),
@@ -71,7 +71,7 @@ def test_queue_01_claim_role_sees_no_payload_and_no_other_tables(queue):
     queue.enqueue(uuid.uuid4(), "secret-kind", {"secret": "do-not-leak"}, idempotency_key="k")
     with connect("nexus_job_claim", os.environ["NEXUS_JOB_CLAIM_PASSWORD"]) as c:
         c.autocommit = True
-        # It CAN see the non-secret columns of every tenant (no tenant context is set here).
+        # No tenant is set here, and it still sees that the job exists. That is its purpose.
         assert c.execute("SELECT count(*) FROM app.jobs").fetchone()[0] == 1
         for forbidden in ("SELECT payload FROM app.jobs", "SELECT idempotency_key FROM app.jobs",
                           "SELECT * FROM app.jobs", "SELECT 1 FROM app.documents",
@@ -104,6 +104,18 @@ def test_queue_02_abandoned_job_returns_after_lease_expiry_and_runs_once(queue):
     assert queue.complete(second, "w2") is True
     assert queue.claim("w3") is None
     assert status_of(first.id) == "succeeded"
+
+
+def test_queue_02_a_worker_that_lost_its_lease_can_change_nothing(queue):
+    queue.enqueue(uuid.uuid4(), "triage", {})
+    old = queue.claim("w1")
+    with connect_admin() as admin:
+        admin.execute("UPDATE app.jobs SET lease_expires_at = now() - interval '1 second' WHERE id = %s", (old.id,))
+    new = queue.claim("w2")
+    assert queue.fail(old, "w1", "LATE") == "lease_lost"
+    assert queue.defer(old, "w1", 0, "LATE") is False
+    assert queue.dead_letter(old, "w1", "LATE") is False
+    assert status_of(new.id) == "running" and queue.dead == [] and queue.complete(new, "w2") is True
 
 
 def test_queue_03_two_workers_never_claim_the_same_job(queue):
@@ -158,7 +170,7 @@ def test_no_transaction_is_open_while_a_job_runs(queue):
 
 
 def test_throughput_meets_the_load_target(queue):
-    """Benchmark: enqueue, claim and complete with 4 workers; D-18 asks for at least 10 jobs per second."""
+    """Not a precise measurement. It fails if the queue becomes far too slow."""
     n = 200
     t = uuid.uuid4()
     start = time.perf_counter()

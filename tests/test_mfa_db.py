@@ -1,6 +1,6 @@
-"""Phase 2, step 3: MFA-01, MFA-02, MFA-03, MFA-04, MFA-07 (service level) and AUTH-03 against a real PostgreSQL.
+"""Phone codes and recovery codes against a real database. Other test files borrow Clock, Person and admin_sql.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Without a database these tests are skipped, unless REQUIRE_DB=1 is set.
 """
 import base64
 import os
@@ -22,8 +22,10 @@ NEW_PASSWORD = "another long passphrase 42"
 
 
 class Clock:
+    """A clock the tests turn by hand, so nobody has to wait 30 seconds for the next phone code."""
+
     def __init__(self):
-        self.t = float(int(time.time()) // 30 * 30 + 5)  # 5 s into a step
+        self.t = float(int(time.time()) // 30 * 30 + 5)  # 5 seconds after a new code appeared
 
     def __call__(self):
         return self.t
@@ -61,6 +63,8 @@ def admin_sql(sql, *args):
 
 
 class Person:
+    """A user with a session (`tok`). After enroll() also with a phone (`secret`) and recovery codes."""
+
     def __init__(self, svc, tenant, role):
         self.svc, self.tenant = svc, tenant
         self.email = f"u-{uuid.uuid4().hex[:8]}@example.test"
@@ -78,7 +82,7 @@ class Person:
         self.secret = base64.b32decode(b32)
         self.tok, self.recovery = self.svc.confirm_enrollment(self.tok, self.code(clock))
         self.svc.reauthenticate(self.tok, PASSWORD)
-        clock.t += 30  # the enrollment code's step is used up
+        clock.t += 30  # that code is used up; the next one needs a newer step
         return self
 
 
@@ -115,7 +119,7 @@ def test_mfa01_mfa07_every_flagged_permission_needs_mfa_for_every_role(svc, cloc
             assert svc.authorize(p.tok, perm).mfa_verified_at is not None
         for perm in set(permissions.PERMISSIONS) - perms:
             with pytest.raises(IdentityError, match="FORBIDDEN"):
-                svc.authorize(p.tok, perm)  # MFA never adds permissions the role does not have
+                svc.authorize(p.tok, perm)  # a phone code never gives a role more than it has
     with pytest.raises(IdentityError, match="SESSION_INVALID"):
         svc.authorize("not-a-real-session-token-xxxxxxxxxx", "incident.report")
 
@@ -135,17 +139,17 @@ def test_mfa02_flagged_role_stays_inactive_until_totp_is_enrolled(svc, clock, te
     p.tok = svc.create_session(p.id, tenant)
     with pytest.raises(IdentityError, match="MFA_REQUIRED"):
         svc.authorize(p.tok, "approval.decide.production")
-    b32, _ = svc.begin_enrollment(p.tok)  # started but not confirmed: still inactive
+    b32, _ = svc.begin_enrollment(p.tok)  # started, not confirmed yet
     with pytest.raises(IdentityError, match="MFA_REQUIRED"):
         svc.authorize(p.tok, "approval.decide.production")
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.verify_totp(p.tok, totp(base64.b32decode(b32), clock.step()))  # a PENDING factor cannot sign in
+        svc.verify_totp(p.tok, totp(base64.b32decode(b32), clock.step()))  # an unconfirmed phone cannot sign in
     with pytest.raises(IdentityError, match="MFA_INVALID"):
         svc.confirm_enrollment(p.tok, "000000" if totp(base64.b32decode(b32), clock.step()) != "000000" else "111111")
     p.enroll(clock)
     assert svc.authorize(p.tok, "approval.decide.production")
     with pytest.raises(IdentityError, match="MFA_ALREADY_ENROLLED"):
-        svc.begin_enrollment(p.tok)  # replacing an active factor is the MFA reset flow (MFA-05), not self-service
+        svc.begin_enrollment(p.tok)  # nobody swaps a working phone by themselves
 
 
 def test_mfa_verification_rotates_the_session_and_is_bound_to_the_current_factor(svc, clock, tenant):
@@ -156,34 +160,35 @@ def test_mfa_verification_rotates_the_session_and_is_bound_to_the_current_factor
     assert svc.authorize(verified, "audit.read")
     admin_sql("UPDATE app.mfa_factors SET activated_at = now() + interval '1 hour' WHERE user_id = %s", p.id)
     with pytest.raises(IdentityError, match="MFA_REQUIRED"):
-        svc.authorize(verified, "audit.read")  # verified against an older factor does not count
+        svc.authorize(verified, "audit.read")  # the code came from an older phone, so it no longer counts
 
 
 def test_auth03_totp_code_cannot_be_reused_in_its_window(svc, clock, tenant):
     p = Person(svc, tenant, "MANAGER").enroll(clock)
     code = p.code(clock)
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.verify_totp(p.tok, "12345")  # malformed
+        svc.verify_totp(p.tok, "12345")  # too short
     tok = svc.verify_totp(p.tok, code)
     with pytest.raises(IdentityError, match="MFA_INVALID"):
         svc.verify_totp(tok, code)  # same code again
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.verify_totp(tok, p.code(clock, -1))  # an older step is also spent
+        svc.verify_totp(tok, p.code(clock, -1))  # the one before it is used up as well
     clock.t += 20
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.verify_totp(tok, code)  # still inside the window, still refused
+        svc.verify_totp(tok, code)  # would still be in time, but was already used
     assert svc.validate(tok) is not None, "a wrong code does not log the user out"
     tok = svc.verify_totp(tok, p.code(clock, +1))
     clock.t += 200
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.verify_totp(tok, p.code(clock, -3))  # outside the window
+        svc.verify_totp(tok, p.code(clock, -3))  # too old
 
 
 def test_auth03_two_simultaneous_uses_of_one_code_only_one_wins(svc, clock, tenant):
     p = Person(svc, tenant, "MANAGER").enroll(clock)
     code, toks = p.code(clock), [svc.create_session(p.id, tenant) for _ in range(8)]
     results = []
-    # Force the worst case: all 8 have checked the code before any of them records it. Only the atomic UPDATE can stop it.
+    # The worst case on purpose: all 8 have checked the code before the first one stores it. Only the UPDATE in
+    # verify_totp can stop the other 7.
     barrier, check = threading.Barrier(8), svc._matching_step
 
     def slow_check(*args):
@@ -220,21 +225,50 @@ def test_auth03_mfa03_recovery_code_works_once_and_suspends_flagged_permissions(
     for old in (p.tok, login, other):
         assert svc.validate(old) is None, "every other session is revoked"
     assert svc.validate(tok).mfa_verified_at is None
-    assert svc.authorize(tok, "incident.read")  # unflagged work goes on
+    assert svc.authorize(tok, "incident.read")  # ordinary work goes on
     with pytest.raises(IdentityError, match="MFA_REQUIRED"):
         svc.authorize(tok, "approval.decide.production")
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.verify_totp(tok, p.code(clock))  # the old TOTP is revoked, not just skipped
+        svc.verify_totp(tok, p.code(clock))  # the lost phone is switched off
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.use_recovery_code(tok, p.recovery[0])  # single use
+        svc.use_recovery_code(tok, p.recovery[0])  # works once
     event = admin_sql("SELECT notify FROM app.identity_events WHERE user_id = %s AND kind = 'RECOVERY_CODE_USED'", p.id).fetchall()
     assert len(event) == before + 1 and event[-1][0] == "USER_AND_ORG_ADMINS"
 
     p.tok, old_codes = tok, p.recovery
-    p.enroll(clock)  # re-enrolling a NEW TOTP brings flagged permissions back
+    p.enroll(clock)  # a new phone brings the sensitive permissions back
     assert svc.authorize(p.tok, "approval.decide.production")
     with pytest.raises(IdentityError, match="MFA_INVALID"):
-        svc.use_recovery_code(p.tok, old_codes[1])  # old unused codes die with re-enrollment
+        svc.use_recovery_code(p.tok, old_codes[1])  # never used, but it belonged to the old phone
+
+
+def test_starting_again_while_a_code_is_checked_cannot_swap_the_phone(svc, clock, tenant):
+    """Two windows: one confirms the phone while the other asks for a new QR code. The phone that was confirmed must be
+    the one that works afterwards, otherwise the user is locked out."""
+    p = Person(svc, tenant, "MANAGER")
+    second = svc.create_session(p.id, tenant)
+    p.secret = base64.b32decode(svc.begin_enrollment(p.tok)[0])
+    check, answers = svc._matching_step, []
+
+    def start_again():
+        try:
+            answers.append(svc.begin_enrollment(second))
+        except IdentityError as exc:
+            answers.append(str(exc))
+    other = threading.Thread(target=start_again)
+
+    def check_and_let_the_other_window_in(*args):
+        step = check(*args)
+        other.start()
+        other.join(timeout=1)
+        return step
+    svc._matching_step = check_and_let_the_other_window_in
+    tok, _ = svc.confirm_enrollment(p.tok, p.code(clock))
+    other.join(timeout=10)
+    svc._matching_step = check
+    assert answers == ["MFA_ALREADY_ENROLLED"]
+    clock.t += 30
+    assert svc.verify_totp(tok, p.code(clock))
 
 
 def test_recovery_code_of_another_user_is_refused(svc, clock, tenant):
@@ -255,7 +289,7 @@ def test_mfa04_password_reset_leaves_mfa_unchanged_and_revokes_all_sessions(svc,
     assert svc.validate(p.tok) is None and svc.validate(second) is None
     fresh = svc.create_session(p.id, tenant)
     with pytest.raises(IdentityError, match="MFA_REQUIRED"):
-        svc.authorize(fresh, "approval.decide.production")  # a reset never grants MFA
+        svc.authorize(fresh, "approval.decide.production")  # a new password does not replace the phone code
     assert svc.authorize(svc.verify_totp(fresh, p.code(clock)), "approval.decide.production"), "same TOTP still works"
 
 

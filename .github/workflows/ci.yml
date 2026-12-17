@@ -1,5 +1,4 @@
-# CI: runs on every pull request and every push to main.
-# Rule: nothing merges if the tests or the scanners fail.
+# The checks that run on every pull request and every push to main. A red check means: do not merge.
 name: ci
 
 on:
@@ -7,7 +6,7 @@ on:
   push:
     branches: [main]
 
-# Read-only by default. A job that needs more must ask for it itself.
+# Jobs can only read the repository. A job that needs more has to ask for it itself.
 permissions:
   contents: read
 
@@ -36,8 +35,8 @@ jobs:
     runs-on: ubuntu-24.04
     services:
       db:
-        # Same image, same digest as infra/docker-compose.yml.
-        image: pgvector/pgvector:pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        # Keep this digest the same as in infra/docker-compose.yml. A test fails if the two differ.
+        image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
         env:
           POSTGRES_USER: nexus_admin
           POSTGRES_PASSWORD: ci-only-password
@@ -55,8 +54,8 @@ jobs:
       NEXUS_JOB_CLAIM_PASSWORD: ci-only-job-claim-password
       NEXUS_AUTH_PASSWORD: ci-only-auth-password
       NEXUS_AUDIT_VERIFY_PASSWORD: ci-only-audit-verify-password
-      REQUIRE_DB: "1" # in CI the database tests must run, never be skipped
-      NEXUS_PG_MODE: local # run pg_dump/pg_restore from the runner, not inside docker
+      REQUIRE_DB: "1" # a missing database fails the tests here instead of skipping them
+      NEXUS_PG_MODE: local # run pg_dump and pg_restore on the runner, not inside Docker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,7 +103,8 @@ jobs:
           python-version: "3.12"
       - name: Install scanners from hash-locked file
         run: python -m pip install --require-hashes -r requirements-scan.lock
-      # evidence/ holds frozen throwaway spike scripts (proof for D-01), not shipped code, so it is not scanned.
+      # evidence/ has old throwaway scripts that proved decision D-01. They are not part of the product, so they are
+      # not scanned.
       - name: Bandit (Python security linter)
         run: python -m bandit -r apps worker tools db ops -ll
       - name: Semgrep (pattern scanner)
@@ -133,8 +133,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # v0.35.0 is the first trivy-action after the March 2026 compromise. Never use an older tag.
-      - uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0
+      # Never go below v0.35.0, the first trivy-action release after the March 2026 compromise. The pin below is
+      # v0.36.0. scheduled-scans.yml must use the same one; tests/test_ci_workflows.py checks that.
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           scan-type: fs
           scanners: vuln,misconfig,secret

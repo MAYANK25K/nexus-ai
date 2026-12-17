@@ -1,15 +1,21 @@
-"""Run the verifier and raise SEV1 on any finding (AUD-09). The alert body holds chain ids, sequence numbers and codes."""
+"""Check the audit record and alert somebody if it was changed."""
+import logging
+
 from ops.alerts import Alert, AlertChannel
 
 from nexus_api.audit.chain import AuditKeys, Problem, verify
+
+log = logging.getLogger("nexus.audit.monitor")
 
 MAX_LISTED = 20
 
 
 def verify_and_alert(conn, keys: AuditKeys, channel: AlertChannel, chain_id=None) -> list[Problem]:
-    """Returns the problems. If there are any, a SEV1 alert is sent; AlertDeliveryError propagates, never swallowed."""
+    """Returns what was found. If the alert cannot be sent, the AlertDeliveryError goes to the caller on purpose."""
     problems = verify(conn, keys, chain_id)
     if problems:
+        for p in problems[:MAX_LISTED]:  # log first: if the alert cannot be sent, this is all anybody will see
+            log.error("audit chain %s is damaged at event %d: %s", p.chain_id, p.seq, p.code)
         lines = [f"chain={p.chain_id} seq={p.seq} code={p.code}" for p in problems[:MAX_LISTED]]
         if len(problems) > MAX_LISTED:
             lines.append(f"... and {len(problems) - MAX_LISTED} more")

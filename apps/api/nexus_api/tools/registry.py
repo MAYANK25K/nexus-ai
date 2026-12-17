@@ -1,9 +1,7 @@
-"""Registered tools and the agents that may call them.
+"""The list of tools, and which agent may use which one.
 
-A tool is a name, a version, a kind, one required permission, a strict argument model and a strict output model.
-READ tools have a handler that the gateway runs. ACTION tools have NO handler: they only describe a proposal (target,
-environment, risk), and execution happens later through approvals. There is no shell, free SQL, free file or free HTTP
-tool (SECURITY_ARCHITECTURE.md, Tool gateway).
+There are two kinds. A READ tool has a handler that the gateway runs. An ACTION tool has no handler at all, only a plan
+that says what it would do and how risky that is. So even a bug in the gateway could not run a restart from here.
 """
 import re
 import uuid
@@ -52,7 +50,7 @@ class ToolContext:
 
 @dataclass(frozen=True)
 class Plan:
-    """What an ACTION tool would do: filled in by the tool, never executed by the gateway."""
+    """What a changing tool would touch, and how risky that is."""
     environment: Environment
     risk: Risk
     target_id: uuid.UUID
@@ -60,12 +58,7 @@ class Plan:
 
 @dataclass(frozen=True)
 class ToolLimits:
-    """Per-tool safety limits (TOOL-02). Safe defaults; a tool may set its own. Enforced by the gateway, per process.
-
-    timeout_seconds: a READ handler gets this long; after that the call is TOOL_TIMEOUT.
-    rate_limit / rate_window_seconds: at most this many calls per tenant and tool in a fixed window (TOOL_RATE_LIMITED).
-    breaker_threshold: consecutive failures or timeouts that open the breaker for this tenant and tool.
-    breaker_cooldown_seconds: how long it stays open before one probe call is allowed (half-open)."""
+    """How long, how often, and after how many failures in a row we leave a tool alone for a while. See limits.py."""
     timeout_seconds: float = 5.0
     rate_limit: int = 30
     rate_window_seconds: float = 60.0
@@ -92,8 +85,8 @@ class Tool:
     permission: str
     args_model: type[StrictModel]
     output_model: type[StrictModel]
-    handler: Callable | None = None  # READ only: (args, ToolContext) -> output (model instance or dict)
-    plan: Callable | None = None     # ACTION only: (args, ToolContext) -> Plan, or None if the target is unknown
+    handler: Callable | None = None  # for READ: (args, context) -> output
+    plan: Callable | None = None     # for ACTION: (args, context) -> Plan, or None for an unknown target
     limits: ToolLimits = ToolLimits()
 
     def __post_init__(self):
@@ -113,7 +106,7 @@ class Tool:
 
     @property
     def code(self) -> str:
-        """The audit form of the name: service.status -> SERVICE_STATUS (audit payloads accept codes only)."""
+        """service.status becomes SERVICE_STATUS, because the audit log takes only codes in capitals."""
         return self.name.replace(".", "_").upper()
 
 
@@ -133,9 +126,6 @@ class ToolRegistry:
     def get(self, name) -> Tool | None:
         return self._tools.get(name) if isinstance(name, str) else None
 
-    def names(self) -> frozenset[str]:
-        return frozenset(self._tools)
-
 
 def freeze_allowlists(mapping: Mapping[str, object]) -> Mapping[str, frozenset[str]]:
     for agent in mapping:
@@ -144,7 +134,7 @@ def freeze_allowlists(mapping: Mapping[str, object]) -> Mapping[str, frozenset[s
     return MappingProxyType({agent: frozenset(tools) for agent, tools in mapping.items()})
 
 
-# Agent -> tools it may call. Code, not configuration: a change is reviewed like any other change (TOOL-03).
+# Which agent may use which tool. This is in the code and not in a setting, so nobody can widen it without a review.
 AGENT_ALLOWLISTS: Mapping[str, frozenset[str]] = freeze_allowlists({
     "router": frozenset(),
     "investigation": frozenset({"service.status"}),

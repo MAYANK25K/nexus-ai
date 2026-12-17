@@ -1,13 +1,7 @@
-"""SIMULATED MCP server for the Phase 2b vertical slice. THIS IS A SIMULATION, NOT A REAL INTEGRATION.
+"""A pretend monitoring and control server. THIS IS A SIMULATION: no real service is ever read or restarted.
 
-It stands in for a monitoring and service-control MCP server: deterministic, in-process, no network, no subprocess,
-no real service is ever touched. It offers two tools:
-- service.status (READ): the simulated state of one service in one environment.
-- service.restart (ACTION): never run by the gateway. The gateway only turns it into a proposal (production restart =
-  HIGH risk, non-production = LOW). After an approval, the executor (Phase 2b, later step) calls
-  SimulatedMcpServer.restart directly.
-
-Real integrations replace this module in Phase 4 behind the same tool names and models.
+It keeps a few service states in memory, so the whole path from report to verified restart can run on one laptop. A real
+integration would replace this file and keep the tool names and the models.
 """
 import threading
 import uuid
@@ -19,10 +13,10 @@ from nexus_api.tools.registry import Environment, Plan, Risk, StrictModel, Tool,
 
 SIMULATED = True
 SERVICE_PATTERN = r"^[a-z][a-z0-9-]{1,39}$"
-# Fixed namespace so a service's target id is the same in every run (deterministic simulation).
+# Fixed, so the same service gets the same target id after every restart of the program.
 _NAMESPACE = uuid.UUID("6f1c1d1e-5a8b-4c39-9a52-6b3d0e0f2a10")
 
-# (service, environment) -> initial state. payments-api is degraded in production: the slice's benchmark incident.
+# How every service starts. payments-api in production is the broken one that the demo repairs.
 INITIAL_STATE = {
     ("payments-api", "PRODUCTION"): "DEGRADED",
     ("payments-api", "NONPROD"): "RUNNING",
@@ -61,8 +55,6 @@ def target_id(service: str, environment: str) -> uuid.UUID:
 
 
 class SimulatedMcpServer:
-    """In-memory service states. Every instance starts from INITIAL_STATE."""
-
     def __init__(self):
         self._lock = threading.Lock()
         self._state = dict(INITIAL_STATE)
@@ -72,7 +64,6 @@ class SimulatedMcpServer:
         return (service, environment) in self._state
 
     def targets(self) -> list[tuple[str, str]]:
-        """The (service, environment) pairs that exist, without their state."""
         return sorted(self._state)
 
     def status(self, service: str, environment: str) -> dict:
@@ -83,7 +74,7 @@ class SimulatedMcpServer:
                     "restarts": self._restarts.get(key, 0)}
 
     def restart(self, service: str, environment: str) -> dict:
-        """Simulated execution. Called only by the approved executor, never by the tool gateway."""
+        """Only the worker calls this, after an approval. The tool gateway never does."""
         with self._lock:
             key = (service, environment)
             if key not in self._state:

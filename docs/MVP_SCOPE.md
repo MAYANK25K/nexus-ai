@@ -22,6 +22,8 @@ The goal is a demo-ready release: the benchmark workflow running end to end with
 | 8 Evaluation and observability | Keep the LangSmith privacy layer (LS-01 to 06) green; LOG-01 | Experiments, dashboards, regression gates, baselines |
 | 9 Hardening and release | All CI scanners green; one restore drill rerun on the release build; release labelled "not independently reviewed" | Dynamic scans, outside security review |
 
+After this scope was written, the React portals (D-38) were built too. The table lists "visual design" as deferred; the portals replaced that line, and the plain pages stay. PROJECT_STATUS.md has the current list.
+
 ## Demo definition of done
 - A fresh database, one command to seed, one command to start.
 - The benchmark workflow runs from the three forms: report, investigate, approve, simulated restart, verify, audit.

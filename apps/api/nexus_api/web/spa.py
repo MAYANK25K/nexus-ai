@@ -1,10 +1,7 @@
-"""Serves the built React portals (apps/web/dist) from the API's own origin under /app/ (decision D-38).
+"""Serves the finished website (the files in apps/web/dist) under /app/.
 
-Same origin on purpose: the session cookie, the CSRF token and the exact Origin check stay as they are, and there is
-no second server. The files are public (they hold no data); every answer with data needs a session.
-
-The list of files is read once at start, and only a path on that list is ever opened, so a request cannot walk out of
-the folder. Any other path under /app/ without a file ending gets index.html, so a portal address can be reloaded.
+The list of files is made once at start, and a request can only pick from that list. That is why "../../.env" finds
+nothing here. After a new build, restart the server.
 """
 import mimetypes
 import os
@@ -29,6 +26,7 @@ def files_in(dist: Path) -> dict[str, Path]:
 
 
 def register(app, policy, public: str, dist: Path | None = None) -> None:
+    """Anybody may load these files. They are only the program; every answer with data needs a session."""
     files = files_in(dist or Path(os.environ.get("NEXUS_WEB_DIST") or DIST))
 
     @app.get("/")
@@ -40,7 +38,8 @@ def register(app, policy, public: str, dist: Path | None = None) -> None:
         found = files.get(path)
         if found is None:
             if "." in path.rsplit("/", 1)[-1]:
-                raise HTTPException(status_code=404)  # a missing script must not answer with a page
+                raise HTTPException(status_code=404)  # a missing script must not get a web page as its answer
+            # An address such as /app/approvals exists only inside the website. Reloading it has to work.
             found = files.get("index.html")
             if found is None:
                 return HTMLResponse(NOT_BUILT, status_code=503)

@@ -1,12 +1,12 @@
 # AI Observability
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## Four records, four jobs
 | Record | Question | Audience | Authoritative |
 |---|---|---|---|
 | audit_events (PostgreSQL) | Who did what? | Auditor, Org Admin | Yes |
-| agent_runs, agent_steps (PostgreSQL, row security) | What did the agent do in my tenant? | In-app screens | Yes for run state |
+| agent_runs, agent_steps (PostgreSQL, row security) | What did the agent do in my tenant? | In-app screens | Yes for run state. Built as the `workflow_runs` table and the audit events; there are no tables with these two names |
 | OpenTelemetry, Prometheus, Grafana | Is the system healthy? | Operators | No |
 | LangSmith | Why did the AI behave this way? | Engineers | No |
 

@@ -1,11 +1,10 @@
-"""Permission catalog (Decision D-03). MFA is required by PERMISSION, not by role name.
+"""Who may do what. The phone code belongs to the permission and not to the role, so a new role cannot forget it.
 
-`requires_mfa` is True for every approval decision, every kind of management, agent settings, tracing policy
-and audit access. tests/test_mfa.py compares the flagged set with a reviewed golden list (MFA-09), so a new
-privileged permission cannot slip in unflagged. The full role matrix tests come in step 2.4 (AUTHZ-01).
+tests/test_mfa.py holds a second copy of PERMISSIONS on purpose: adding or changing one means editing both, which
+makes somebody think about the flag.
 """
 
-# permission -> requires_mfa
+# permission -> does it need the phone code?
 PERMISSIONS: dict[str, bool] = {
     "incident.report": False,
     "incident.read_own": False,
@@ -37,7 +36,7 @@ ROLE_PERMISSIONS: dict[str, frozenset[str]] = {
 
 
 def requires_mfa(permission: str) -> bool:
-    """Unknown permissions count as flagged: fail closed."""
+    """A permission nobody has heard of counts as a dangerous one."""
     return PERMISSIONS.get(permission, True)
 
 

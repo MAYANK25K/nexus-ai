@@ -1,10 +1,9 @@
-"""The read side of the React portals (Phase 6, decision D-38): JSON only, same rules as the rest of the API.
+"""JSON routes that the React website reads from: the incident list and detail, the service list, the people list for
+the Org Admin and the audit record for the Auditor. Changes still go through the older routes; the only write here is
+the audit check, which just records that it ran.
 
-- Every route declares exactly one policy(...) (AUTHZ-01). Changes still go through the existing routes; this module
-  adds no way to change anything except running the audit check, which only records that it ran.
-- An Employee gets only their own incidents and only the state, never the findings, people or the proposed action.
-- Text typed by a person or read from a document is returned as a plain JSON string. The portals show it as text.
-- People are shown by email, looked up inside the caller's own organisation only.
+Two rules to keep when you add a route: give it exactly one policy(...), and think about what an Employee must not see.
+An Employee gets their own incidents and the state only, never the findings, the people or the proposed action.
 """
 import os
 import uuid
@@ -20,7 +19,7 @@ from nexus_api.identity import permissions
 from nexus_api.web.reads import INCIDENT_TEXT, audit_keys, cited, tenant_tx
 from nexus_api.web.security import SESSION_COOKIE
 
-# Requests that wait for a decision come first, so an old one can never fall off the end of the list.
+# Incidents that wait for a decision come first, so an old one cannot fall off the end of the 50 rows.
 LIST = ("SELECT i.id, i.title, i.status, r.state, i.created_at, r.updated_at, i.reporter_id, r.service, r.environment, "
         "r.recommendation, a.risk, a.created_at, a.expires_at, a.requested_by, a.status "
         "FROM incidents i JOIN workflow_runs r ON r.tenant_id = i.tenant_id AND r.incident_id = i.id "
@@ -29,7 +28,7 @@ LIST = ("SELECT i.id, i.title, i.status, r.state, i.created_at, r.updated_at, i.
         "ORDER BY (r.state = 'AWAITING_APPROVAL') DESC, i.created_at DESC, i.id LIMIT 50")
 APPROVAL = ("SELECT requested_by, created_at, decided_by, decided_at, expires_at <= now() FROM approval_requests "
             "WHERE id = %s")
-# What an incident page may show from the audit chain: these codes and their times. Never the payload or the actor.
+# The only audit events an incident page may show: the code and the time. Never the payload or who did it.
 TIMELINE_ACTIONS = ("INCIDENT_REPORTED", "WORKFLOW_ROUTED", "WORKFLOW_INVESTIGATED", "WORKFLOW_AWAITING_APPROVAL",
                     "WORKFLOW_EXECUTING", "EXECUTION_STARTED", "WORKFLOW_VERIFIED", "WORKFLOW_FAILED",
                     "WORKFLOW_UNKNOWN", "WORKFLOW_REJECTED", "WORKFLOW_EXPIRED", "WORKFLOW_STOPPED")
@@ -37,7 +36,7 @@ TIMELINE = ("SELECT action, occurred_at FROM audit_events WHERE chain_id = %s AN
             "AND action = ANY(%s) ORDER BY seq LIMIT 50")
 RECORD = ("SELECT seq, occurred_at, actor_id, action, target_type, target_id, payload, event_hash FROM audit_events "
           "WHERE chain_id = %s AND (%s::bigint IS NULL OR seq < %s) ORDER BY seq DESC LIMIT %s")
-MAX_FINDINGS = 20
+MAX_FINDINGS = 20  # the check lists at most this many problems; finding_count still has the full number
 
 
 def _iso(value) -> str | None:
@@ -72,7 +71,7 @@ def register(app, policy, *, run_json, full_view):
 
     @app.get("/incidents/{incident_id}/detail")
     def incident_detail(incident_id: uuid.UUID, request: Request, info=Depends(policy("incident.read_own"))):
-        # status() is the access check: another tenant's, or another employee's, incident is NOT_FOUND like a missing one
+        # status() is the access check. Another company's incident, or another employee's, looks like a missing one.
         view = app.state.workflow.status(raw_of(request), incident_id)
         full = full_view(info)
         targets = [t for t in (view.incident_id, view.run_id, view.approval_id, view.execution_id) if t]
@@ -90,7 +89,8 @@ def register(app, policy, *, run_json, full_view):
         out["sources"] = [{"id": str(i), "title": t, "text": s} for i, t, s in cited(app, info, view)]
         if approval:
             requested_by, requested_at, decided_by, decided_at, expired = approval
-            block = None  # why this person cannot decide. The approvals service checks all of it again on the decision.
+            # Tells the page why the buttons are off. The approvals service checks it all again on the real decision.
+            block = None
             if DECIDE_PERMISSION[view.environment] not in permissions.ROLE_PERMISSIONS.get(info.role, ()):
                 block = "FORBIDDEN"
             elif requested_by == info.user_id:
@@ -109,14 +109,14 @@ def register(app, policy, *, run_json, full_view):
         return {"simulated": True,
                 "targets": [{"service": s, "environment": e} for s, e in app.state.mcp_server.targets()]}
 
-    # ---- Org Admin --------------------------------------------------------------------------------------------
+    # Org Admin
     @app.get("/admin/users")
     def users(request: Request, _=Depends(policy("user.manage"))):
         return {"users": [{**m, "user_id": str(m["user_id"]), "reset_id": _str(m["reset_id"]),
                            "reset_effective_at": _iso(m["reset_effective_at"])}
                           for m in app.state.svc.list_members(raw_of(request))]}
 
-    # ---- Auditor ----------------------------------------------------------------------------------------------
+    # Auditor
     @app.get("/audit/events")
     def audit_events(before: int | None = Query(default=None, ge=1), limit: int = Query(default=50, ge=1, le=200),
                      info=Depends(policy("audit.read"))):
@@ -130,8 +130,8 @@ def register(app, policy, *, run_json, full_view):
 
     @app.post("/audit/check")
     def audit_check(info=Depends(policy("audit.read"))):
-        """Recompute this organisation's chain and compare it with the signed copies kept outside the database. It
-        never says "fine" when it could not look: without a trust list or anchors, `anchors` says why."""
+        """Rebuild this company's audit chain and compare it with the signed copies kept outside the database. If it
+        could not look (no trust list, no anchor folder), `anchors` says why instead of saying everything is fine."""
         keys = audit_keys(app)
         anchors, records, rejected, trusted = "OK", [], [], {}
         try:
@@ -141,13 +141,16 @@ def register(app, policy, *, run_json, full_view):
             anchors = exc.code
         except OSError:
             anchors = "ANCHORS_UNREADABLE"
+        # One snapshot, so an event written while we check is not mistaken for a broken one.
         with tenant_tx(info, snapshot=True) as c:
             report = verify_against_anchors(c, records, trusted, keys, info.tenant_id, rejected)
         mine = next((s for s in report.chains if s.chain_id == info.tenant_id), None)
+        # Every check leaves a mark in the chain, so it shows who looked and when.
         with tenant_tx(info) as c:
             chain.append(c, keys, info.tenant_id, "AUDIT_CHECKED", actor_id=info.user_id,
                          payload={"findings": len(report.findings), "anchors": report.trusted_anchors})
         if anchors == "OK" and (mine is None or mine.last_anchored_seq is None):
+            # The files could be read but none of them covers this company yet.
             anchors = "NOT_ANCHORED"
         return {"checked_at": _iso(datetime.now(timezone.utc)), "events": mine.events if mine else 0,
                 "chain_ok": not report.findings, "anchors": anchors,

@@ -1,7 +1,5 @@
-"""Step 6 checks: LS-01 to LS-04, the LangSmith privacy proof, against a fake endpoint (no account, no internet).
-
-Every test searches the bytes that really left the application for "canary" strings: fake secrets,
-personal data, incident text and document text that must never be sent.
+"""What really leaves for LangSmith? We send to a fake server that keeps every byte, and search the bytes for marked
+texts ("canaries") that must never be there. Run this before every update of the langsmith package.
 """
 import pathlib
 import re
@@ -28,9 +26,9 @@ from nexus_api.observability.langsmith.metadata import tenant_pseudonym
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CANARIES = [
-    "CANARYSECRET-sk-live-0000111122223333",     # a fake secret
-    "canary.person@example.com",                 # personal data
-    "CANARYINCIDENT the VPN password of bob is hunter2",   # free incident text
+    "CANARYSECRET-sk-live-0000111122223333",  # a fake secret
+    "canary.person@example.com",  # personal data
+    "CANARYINCIDENT the VPN password of bob is hunter2",  # incident text
     "CANARYDOCUMENT confidential salary table",  # document text
 ]
 SETTINGS = dict(environment="ci", api_key="ls-fake-key", sampling_rate=1.0, pseudonym_key=b"test-pseudonym-key")
@@ -96,8 +94,8 @@ def test_ls_01_errors_are_sent_as_codes_but_the_caller_still_gets_the_real_excep
 
 
 def test_ls_01_even_code_that_bypasses_our_decorator_is_cleaned_by_the_last_line_of_defence(fake):
-    # Plain langsmith.traceable with tags, a bad name, an attachment, an error and metadata: the SDK hooks miss
-    # tags, errors and attachments (the spike finding); scrub_run_ops must catch them.
+    # Somebody uses langsmith.traceable directly instead of our own decorator. The hide_* options of the SDK miss tags,
+    # errors and attachments, so only scrub_run_ops can stop them.
     s = settings_for(fake)
     client = build_client(s, TenantPolicy.REDACTED_CONTENT)
 
@@ -134,7 +132,7 @@ def test_ls_01_langchain_path_errors_and_content_do_not_leak(fake):
 
 
 def test_ls_01_prompt_templates_and_model_settings_do_not_leak_through_the_serialized_field(fake):
-    # LangChain adds a "serialized" description of every component (prompt text, settings). It must not be sent.
+    # LangChain adds a description of every component, with prompt text and settings in it.
     s = settings_for(fake)
     client = build_client(s, TenantPolicy.REDACTED_CONTENT)
     prompt = ChatPromptTemplate.from_template("CANARYDOCUMENT internal instructions about {topic}")
@@ -148,7 +146,7 @@ def test_ls_01_prompt_templates_and_model_settings_do_not_leak_through_the_seria
 
 
 def _trace_with_serialized_canary(client):
-    """Drive the tracer the way LangChain does, with a canary INSIDE the serialized component description."""
+    """Call the tracer like LangChain does, with a canary in the description of the component."""
     tracer = LangChainTracer(client=client)
     run_id = uuid.uuid4()
     serialized = {"lc": 1, "type": "constructor", "id": ["x", "Prompt"], "name": "prompt",
@@ -159,8 +157,8 @@ def _trace_with_serialized_canary(client):
 
 
 def test_ls_01_tripwire_the_pinned_sdk_does_not_send_serialized_at_all(fake):
-    # Found in Phase 2b: with the pinned versions the tracer never puts "serialized" on the wire, so an end-to-end
-    # canary cannot prove our filter. If an upgrade starts sending it, this fails: then re-check the scrub below.
+    # This version never sends "serialized", so the test above would pass without our filter too. If an update starts to
+    # send it, this test fails and reminds you to look at the filter again.
     raw = langsmith.Client(api_url=fake.url, api_key="ls-fake-key")
     _trace_with_serialized_canary(raw)
     fake.wait_for_runs()
@@ -188,7 +186,7 @@ def test_ls_01_metadata_only_level_sends_no_content_at_all(fake):
     run_traced(fake, lambda: step(CANARIES[2]), policy=TenantPolicy.METADATA_ONLY)
     assert fake.run_requests()
     assert leaks(fake) == []
-    assert b"triage.step" in fake.all_bytes()  # timings and names still arrive
+    assert b"triage.step" in fake.all_bytes()  # the name still arrives
 
 
 def test_ls_02_tracing_is_off_by_default_and_for_opted_out_tenants(fake):
@@ -197,27 +195,27 @@ def test_ls_02_tracing_is_off_by_default_and_for_opted_out_tenants(fake):
         return text
 
     s = settings_for(fake)
-    # opted-out tenant: not even a client exists, and nothing is sent
+    # for a tenant that said no there is not even a client
     with pytest.raises(ValueError):
         build_client(s, TenantPolicy.OFF)
     live = build_client(s, TenantPolicy.REDACTED_CONTENT)
     assert fake.requests == [], "an opted-out tenant has no client, so nothing at all is sent for it"
     cases = [
-        (live, s, TenantPolicy.OFF),                                             # tenant policy off
+        (live, s, TenantPolicy.OFF),  # the tenant said no
         (live, settings_for(fake, environment="production"), TenantPolicy.REDACTED_CONTENT),
         (live, settings_for(fake, environment="local"), TenantPolicy.REDACTED_CONTENT),
-        (live, settings_for(fake, api_key=""), TenantPolicy.REDACTED_CONTENT),   # no key
+        (live, settings_for(fake, api_key=""), TenantPolicy.REDACTED_CONTENT),  # no key
         (live, settings_for(fake, sampling_rate=0.0), TenantPolicy.REDACTED_CONTENT),
-        (None, s, TenantPolicy.REDACTED_CONTENT),                                # no client
+        (None, s, TenantPolicy.REDACTED_CONTENT),  # no client
     ]
     for client, settings, policy in cases:
         with trace_run(client, settings, policy, agent="triage"):
             step(CANARIES[2])
-    step(CANARIES[2])  # and outside any trace_run block
+    step(CANARIES[2])  # and once without trace_run around it
     live.flush()
     time.sleep(1.0)
     live.cleanup()
-    # The SDK may ask the server for its settings (a bodiless GET /info) when a client exists. No run data may be sent.
+    # As soon as a client exists, the SDK may ask the server for its settings (GET /info). That is fine, it has no body.
     assert fake.run_requests() == [], "no run may be sent when tracing is off"
     assert all(r[0] == "GET" and r[3] == b"" for r in fake.requests), "only a bodiless handshake is allowed"
     assert LangSmithSettings.from_env().sampling_rate == 0.0
@@ -297,9 +295,9 @@ def test_trace_names_must_be_plain():
 
 
 def test_the_pinned_sdk_is_above_the_security_floor():
-    # Floor from docs/LANGSMITH_INTEGRATION.md (CVE-2026-41182 and CVE-2026-45134 fixes).
+    # Older versions have known security holes: CVE-2026-41182 and CVE-2026-45134.
     assert tuple(int(x) for x in langsmith.__version__.split(".")[:3]) >= (0, 8, 18)
-    assert langsmith.__version__ == "0.16.12"  # moved from 0.16.8 for D-22 (orjson -> meteorjson); this file re-proves the spike
+    assert langsmith.__version__ == "0.16.12"  # changed it? then this whole file has to pass again
 
 
 def test_only_the_observability_module_touches_the_langsmith_sdk():

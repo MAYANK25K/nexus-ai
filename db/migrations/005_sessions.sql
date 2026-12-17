@@ -1,5 +1,5 @@
--- Phase 2, step 2: sessions and one-time tokens. Runs as nexus_owner.
--- Only a SHA-256 of each random token is stored, so a database leak does not hand out working sessions or reset links.
+-- Sessions and one-time tokens (password reset links). Only the SHA-256 of each one is stored, so a leaked copy of the
+-- database contains no working session and no working link.
 CREATE TABLE IF NOT EXISTS app.sessions (
     id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id        uuid NOT NULL REFERENCES app.users (id),
@@ -32,5 +32,5 @@ DROP POLICY IF EXISTS auth_all ON app.sessions;
 CREATE POLICY auth_all ON app.sessions TO nexus_auth USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS auth_all ON app.auth_tokens;
 CREATE POLICY auth_all ON app.auth_tokens TO nexus_auth USING (true) WITH CHECK (true);
--- No DELETE: sessions and tokens are revoked or used, never erased (history stays for the audit step).
+-- No DELETE: ended sessions and used tokens stay, so we can still see later what happened.
 GRANT SELECT, INSERT, UPDATE ON app.sessions, app.auth_tokens TO nexus_auth;

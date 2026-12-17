@@ -1,10 +1,11 @@
-"""Decides whether a run may be traced at all. The answer is "no" unless everything allows it."""
+"""May this run be traced? One "no" is enough."""
 import random
 
 from nexus_api.observability.langsmith.config import LangSmithSettings, TenantPolicy
 
-# Environments where tracing may ever be on. Production starts off (decision D-07).
-TRACEABLE_ENVIRONMENTS = {"ci", "staging"}  # "ci" means the fake endpoint, never the real service
+# Production is missing on purpose: real customer data must not go to another company (decision D-07).
+# In ci, point NEXUS_LANGSMITH_URL at a fake server. Nothing here checks that.
+TRACEABLE_ENVIRONMENTS = {"ci", "staging"}
 
 
 def tracing_allowed(settings: LangSmithSettings, policy: TenantPolicy, rng=random.random) -> bool:

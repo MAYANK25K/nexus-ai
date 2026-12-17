@@ -1,7 +1,7 @@
-"""Step 2 checks: the CI itself must follow our supply-chain rules.
+"""The CI files must follow our own supply-chain rules.
 
-A scanner that can be swapped under us is worse than no scanner, so these
-tests read the workflow files and fail if a rule is broken.
+A scanner that someone can swap behind our back is worse than none, so these tests read the workflow files and fail
+when a rule is broken.
 """
 import re
 from pathlib import Path
@@ -16,7 +16,7 @@ def test_workflows_exist():
 
 
 def test_every_action_is_pinned_by_full_commit_sha():
-    # Tags can be moved to malicious code (this happened to trivy-action in 2026). A SHA cannot.
+    # A tag can be moved to different code afterwards (it happened to trivy-action in 2026). A commit hash cannot.
     for path in WORKFLOWS:
         for line in path.read_text(encoding="utf-8").splitlines():
             m = re.search(r"uses:\s*(\S+)", line)
@@ -32,7 +32,7 @@ def test_default_permissions_are_read_only():
 
 
 def test_no_pull_request_target():
-    # pull_request_target runs with secrets on code from forks: a classic attack path.
+    # pull_request_target runs code from a fork while holding our secrets, a well-known way to steal them.
     for path in WORKFLOWS:
         assert "pull_request_target" not in path.read_text(encoding="utf-8")
 
@@ -65,3 +65,36 @@ def test_ci_database_job_uses_digest_pinned_image_and_must_not_skip():
     text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert re.search(r"image:\s*pgvector/pgvector:pg16@sha256:[0-9a-f]{64}", text)
     assert 'REQUIRE_DB: "1"' in text
+
+
+def test_the_same_action_is_pinned_to_the_same_commit_in_every_workflow():
+    # ci.yml once fell back to trivy-action 0.35.0 while scheduled-scans.yml had 0.36.0. Two pins for one action mean
+    # one of the two scans runs an older scanner than we think.
+    pins = {}
+    for path in WORKFLOWS:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            m = re.search(r"uses:\s*(\S+)@([0-9a-f]{40})", line)
+            if m:
+                pins.setdefault(m.group(1), {}).setdefault(m.group(2), []).append(path.name)
+    assert pins, "no pinned action found: the pattern above is wrong"
+    for action, commits in pins.items():
+        assert len(commits) == 1, f"{action} is pinned to different commits: {commits}"
+
+
+def test_the_ci_database_image_is_the_one_in_docker_compose():
+    # Dependabot only updates the compose file, so the copy in ci.yml is changed by hand and can be forgotten.
+    pattern = r"image:\s*(pgvector/pgvector:\S+@sha256:[0-9a-f]{64})"
+    ci = re.search(pattern, (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    compose = re.search(pattern, (ROOT / "infra" / "docker-compose.yml").read_text(encoding="utf-8"))
+    assert ci and compose, "the database image line was not found"
+    assert ci.group(1) == compose.group(1), "ci.yml and infra/docker-compose.yml use different database images"
+
+
+def test_every_test_file_that_needs_the_database_runs_in_the_database_job():
+    # A test file that needs PostgreSQL is skipped in the plain test job. If the database job does not list it, it
+    # never runs in CI at all.
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    needing = sorted(p.name for p in (ROOT / "tests").glob("test_*.py")
+                     if "REQUIRE_DB" in p.read_text(encoding="utf-8") and p.name != "test_ci_workflows.py")
+    assert len(needing) > 10
+    assert not [name for name in needing if f"tests/{name}" not in ci], "missing from the database job"

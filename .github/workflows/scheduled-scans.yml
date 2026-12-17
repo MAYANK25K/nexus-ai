@@ -1,5 +1,5 @@
-# Weekly re-scan: a package can become "vulnerable" days after we merged it,
-# even when nobody changed any code. This catches that.
+# Scans again every week. A package can turn out to be vulnerable days after we merged it, even when nobody
+# touched the code, and only a scheduled run notices that.
 name: scheduled-scans
 
 on:

@@ -31,7 +31,8 @@ export function Note({ tone, children }: { tone: 'amb' | 'grn' | 'red' | 'blue';
   return <div className={`note n-${tone}`}>{children}</div>
 }
 
-/** Errors are announced as soon as they appear. The empty element must exist first for screen readers to notice. */
+/** An error message that a screen reader reads out when it appears. The element has to be on the page, empty, before
+ *  the text arrives, otherwise screen readers miss it. */
 export function Problem({ text, id }: { text: string; id?: string }) {
   return <p className="err" role="alert" id={id}>{text}</p>
 }
@@ -50,7 +51,7 @@ export function CodeInput({ value, onChange, label, describedBy, autoFocus }: {
   )
 }
 
-/** The browser's own dialog: it keeps the keyboard inside, closes with Escape and gives the focus back. */
+/** Uses the browser's own dialog element, which keeps Tab inside, closes on Escape and returns the focus afterwards. */
 export function Modal({ title, onClose, busy, children }: {
   title: string; onClose: () => void; busy?: boolean; children: ReactNode
 }) {
@@ -58,9 +59,10 @@ export function Modal({ title, onClose, busy, children }: {
   const id = useId()
   useEffect(() => {
     const dialog = ref.current
-    if (dialog && !dialog.open) dialog.showModal?.()
+    if (dialog && !dialog.open) dialog.showModal?.() // the ?. is only for the test browser, which has no modal dialogs
     return () => dialog?.close?.()
   }, [])
+  // Escape and the Go back button do nothing while a request is on its way, so it cannot be half cancelled.
   return (
     <dialog ref={ref} className="modal" aria-labelledby={id}
       onCancel={(e) => { e.preventDefault(); if (!busy) onClose() }}>

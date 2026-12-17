@@ -1,6 +1,6 @@
 # Owners
 
-Status: IMPLEMENTED in Step 7 (single-developer project; every role below is the same person until a team exists).
+Status: in place since Phase 1. One developer holds every role below until a team exists.
 
 | Area | Owner | Backup contact |
 |---|---|---|

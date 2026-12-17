@@ -1,8 +1,8 @@
 # Operational Security
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
-All numbers marked "proposed" are starting values. They are tuned from measurement and recorded in SECURITY_DECISIONS.md. Tool names are proposals and are confirmed in Phase 1.
+All numbers marked "proposed" are starting values. They are tuned from measurement and recorded in SECURITY_DECISIONS.md. Tool names were proposals. Where the build chose differently, it says so: backups use RSA-OAEP with AES-GCM instead of `age` (ops/crypto.py), and Dependabot opens the update pull requests (.github/dependabot.yml).
 
 ## Limitation
 With one developer, one person owns every duty below. That is stated, not hidden. Naming a backup contact is a release blocker before any real customer.
@@ -11,7 +11,7 @@ With one developer, one person owns every duty below. That is stated, not hidden
 | Item | Rule |
 |---|---|
 | What | PostgreSQL (all schemas), uploaded files, audit anchors, non-secret configuration. Not Redis (rebuildable) and not secrets |
-| How | Nightly logical dump with `pg_dump`, then encrypted with `age` before it leaves the host (proposed) |
+| How | Nightly logical dump with `pg_dump`, then encrypted before it leaves the host. Built with RSA-OAEP and AES-GCM; `age` was the first proposal. A scheduled nightly run is not set up yet, `python -m ops.backup run` is started by hand |
 | Encryption keys | The host holds only the public key. The private key is held offline in two places, never on the database host or in the backup location |
 | Location | A second location that application credentials cannot reach. In development a second local volume, labelled as not independent |
 | Credentials | Write-only for the backup job. Deleting or overwriting backups needs a separate credential held by the owner. Object lock where the storage supports it |
@@ -26,6 +26,9 @@ Frequency: on the development stack in Phase 1, before every release, and at lea
 2. Run migrations check, RLS-DB and AUD-01, and `tools/verify_audit_anchors.py --database <scratch>` against the anchors (AUD-08, D-35).
 3. Compare row counts with the source and record elapsed time.
 4. Destroy the scratch environment and record the result in `docs/ops/restore-log.md`.
+
+The tool `ops/restore.py` does steps 1 and 4 and checks the tables and their row security. It deletes its copy at the end, so steps 2 and 3 need a restore by hand.
+
 Once a quarter the private key's recovery is tested too: a person who holds only the offline copy must be able to decrypt a test backup.
 
 ## Secret rotation
@@ -35,11 +38,11 @@ Intervals are proposed. Rotation also happens at once on suspected exposure, a v
 |---|---|---|---|
 | Runtime database passwords (nexus_app, nexus_auth, nexus_checkpoint, nexus_audit_verify) | Secret store | 90 days | Create new, deploy, restart rolling, drop old |
 | nexus_owner credentials | Outside running services | 90 days | Used only by migrations |
-| Session and CSRF signing keys | Secret store | 90 days | Two keys valid at once (key_id) for the idle-timeout period |
+| Session and CSRF signing keys | Secret store | 90 days | Two keys valid at once (key_id) for the idle-timeout period. Built so far: sessions are random tokens stored as hashes, and there is one CSRF key (NEXUS_CSRF_KEY) with no key_id yet |
 | Audit HMAC key | Secret store | 12 months, or on suspicion | New events use the new key_id. Retired keys are kept to verify old events. Rotation is an audit event |
 | Anchor signing key | Secret store | 12 months | Public keys are archived with the anchors; each fingerprint is also published outside the application (AUD-14) |
 | TOTP encryption key | Secret store | 12 months | Re-encrypt on rotation |
-| Checkpoint encryption key (LANGGRAPH_AES_KEY) | Secret store | 12 months | Whether the pinned serializer can read old and new keys together is checked in Phase 1. If not, rotation invalidates open threads |
+| Checkpoint encryption key | Secret store | 12 months | The gateway takes the key as an argument (`CheckpointGateway(conninfo, key)`); the running application does not use checkpoints yet, so no setting holds it. Whether the pinned serializer can read old and new keys together was not tested. If not, rotation invalidates open threads |
 | Backup key pair | Offline, public key on host | 12 months | New recipient added. Old private key kept until the backups it protects expire |
 | LangSmith API keys (one per environment) | Secret store | 90 days | |
 | Model provider, SMTP and MCP service credentials | Secret store | 90 days | |
@@ -49,10 +52,10 @@ Procedure: generate, store, deploy with overlap, verify (OPS-03), revoke the old
 
 ## Dependency ownership
 - **Owner:** the repository maintainer, named in `CODEOWNERS` and `docs/OWNERS.md`. A backup is named before any real customer.
-- **Pinning:** lock files with hashes for Python and JavaScript. GitHub Actions pinned by commit. Base images re-pulled and rebuilt weekly.
-- **Updates:** Dependabot or Renovate opens pull requests (tool chosen in Phase 1). Each must pass the whole CI, including isolation, checkpoint and audit tests, because LangGraph and LangSmith upgrades change behaviour that security depends on.
+- **Pinning:** lock files with hashes for Python and JavaScript. GitHub Actions pinned by commit. The database image is pinned by digest. There is no image of our own to rebuild yet.
+- **Updates:** Dependabot opens pull requests for GitHub Actions, the database image and the web packages. Python packages are updated by hand. Each change must pass the whole CI, including isolation, checkpoint and audit tests, because LangGraph and LangSmith upgrades change behaviour that security depends on.
 - **Cadence:** scanners daily, update review weekly, pin refresh monthly, runtime end-of-life check (Python, Node, PostgreSQL, base images) quarterly.
-- **Watch list with advisory subscriptions:** langgraph, langgraph-checkpoint, langgraph-checkpoint-postgres, langsmith, langchain-core, FastAPI, SQLAlchemy, Next.js, PostgreSQL, Celery, Redis.
+- **Watch list with advisory subscriptions:** langgraph, langgraph-checkpoint, langgraph-checkpoint-postgres, langsmith, langchain-core, FastAPI, PostgreSQL. The first draft also listed SQLAlchemy, Next.js, Celery and Redis; the build uses none of them.
 - **Fix targets (proposed):** critical and exploitable here, 2 working days; other critical and high, 7 days; medium, 30 days; low, the next monthly refresh. Missing a target needs a risk-register entry with owner, reason and expiry.
 
 ## Security alert handling

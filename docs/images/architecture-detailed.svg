@@ -1,0 +1,186 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1240" width="1000" height="1240" role="img" aria-labelledby="t d" font-family="'Atkinson Hyperlegible','Segoe UI',Helvetica,Arial,sans-serif">
+<title id="t">The architecture of NEXUS in detail</title>
+<desc id="d">From top to bottom: the website with one page for each role, the front door that checks every request, the server with a thinking side that may only suggest and an acting side that is plain code, the service, the PostgreSQL database with four areas, and what is kept outside the database.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0E5A66"/></marker></defs>
+<rect width="1000" height="1240" rx="14" fill="#F2F6F6"/>
+<!-- 1 website -->
+<rect x="8" y="10" width="984" height="146" rx="12" fill="#fff" stroke="#D3DEDF" stroke-width="1.5"/>
+<text x="24" y="36" font-size="18" fill="#0E5A66" font-weight="700">1  Website</text>
+<text x="24" y="57" font-size="15" fill="#3F545A">One page for each role. Built with React. It only shows things: every rule is checked on the server.</text>
+<rect x="24" y="78" width="180" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="36" y="103" font-size="17" fill="#10262B" font-weight="700">Employee</text>
+<text x="36" y="124" font-size="15" fill="#3F545A">Reports a problem</text>
+<rect x="217" y="78" width="180" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="229" y="103" font-size="17" fill="#10262B" font-weight="700">IT Operator</text>
+<text x="229" y="124" font-size="15" fill="#3F545A">Checks, then asks</text>
+<rect x="410" y="78" width="180" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="422" y="103" font-size="17" fill="#10262B" font-weight="700">Manager</text>
+<text x="422" y="124" font-size="15" fill="#3F545A">Says yes or no</text>
+<rect x="603" y="78" width="180" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="615" y="103" font-size="17" fill="#10262B" font-weight="700">Org Admin</text>
+<text x="615" y="124" font-size="15" fill="#3F545A">Manages people</text>
+<rect x="796" y="78" width="180" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="808" y="103" font-size="17" fill="#10262B" font-weight="700">Auditor</text>
+<text x="808" y="124" font-size="15" fill="#3F545A">Checks the record</text>
+<path d="M500 157V187" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="514" y="178" font-size="15" fill="#3F545A">every click</text>
+<!-- 2 front door -->
+<rect x="8" y="190" width="984" height="152" rx="12" fill="#fff" stroke="#D3DEDF" stroke-width="1.5"/>
+<text x="24" y="216" font-size="18" fill="#0E5A66" font-weight="700">2  Front door</text>
+<text x="24" y="237" font-size="15" fill="#3F545A">Built with FastAPI. One wrong answer here, and the request stops.</text>
+<rect x="24" y="256" width="232" height="74" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="36" y="281" font-size="17" fill="#10262B" font-weight="700">Who are you?</text>
+<text x="36" y="302" font-size="15" fill="#3F545A">Password, phone code,</text>
+<text x="36" y="321" font-size="15" fill="#3F545A">session that ends by itself</text>
+<rect x="264" y="256" width="232" height="74" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="276" y="281" font-size="17" fill="#10262B" font-weight="700">May you do this?</text>
+<text x="276" y="302" font-size="15" fill="#3F545A">Every page has one rule</text>
+<text x="276" y="321" font-size="15" fill="#3F545A">for who may use it</text>
+<rect x="504" y="256" width="232" height="74" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="516" y="281" font-size="17" fill="#10262B" font-weight="700">Is it our website?</text>
+<text x="516" y="302" font-size="15" fill="#3F545A">Orders from other websites</text>
+<text x="516" y="321" font-size="15" fill="#3F545A">are refused</text>
+<rect x="744" y="256" width="232" height="74" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="756" y="281" font-size="17" fill="#10262B" font-weight="700">Too many tries?</text>
+<text x="756" y="302" font-size="15" fill="#3F545A">Five wrong passwords:</text>
+<text x="756" y="321" font-size="15" fill="#3F545A">blocked for a while</text>
+<path d="M500 343V373" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="514" y="364" font-size="15" fill="#3F545A">only allowed requests</text>
+<!-- 3 thinking -->
+<rect x="8" y="376" width="484" height="372" rx="12" fill="#E6EFFA" stroke="#A9C3E3" stroke-width="1.5"/>
+<text x="24" y="403" font-size="18" fill="#1F5490" font-weight="700">3  Thinking: may only suggest</text>
+<text x="24" y="424" font-size="15" fill="#3F545A">The AI lives here. It cannot run anything.</text>
+<rect x="24" y="438" width="452" height="112" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="36" y="462" font-size="16" fill="#10262B" font-weight="700">Supervisor: three steps, always in this order</text>
+<rect x="36" y="474" width="132" height="50" rx="6" fill="#F2F6F6" stroke="#C4D3D5" stroke-width="1"/>
+<text x="45" y="494" font-size="15" fill="#10262B" font-weight="700">Route</text>
+<text x="45" y="513" font-size="14" fill="#3F545A">Where to?</text>
+<rect x="184" y="474" width="132" height="50" rx="6" fill="#F2F6F6" stroke="#C4D3D5" stroke-width="1"/>
+<text x="193" y="494" font-size="15" fill="#10262B" font-weight="700">Investigate</text>
+<text x="193" y="513" font-size="14" fill="#3F545A">Worth acting?</text>
+<rect x="332" y="474" width="132" height="50" rx="6" fill="#F2F6F6" stroke="#C4D3D5" stroke-width="1"/>
+<text x="341" y="494" font-size="15" fill="#10262B" font-weight="700">Suggest</text>
+<text x="341" y="513" font-size="14" fill="#3F545A">Restart or nothing</text>
+<path d="M169 499H181" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M317 499H329" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="36" y="542" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">workflow/  (LangGraph)</text>
+<rect x="24" y="592" width="140" height="140" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="36" y="617" font-size="17" fill="#10262B" font-weight="700">AI model</text>
+<text x="36" y="638" font-size="15" fill="#3F545A">A free stand-in,</text>
+<text x="36" y="657" font-size="15" fill="#3F545A">or a real model</text>
+<text x="36" y="676" font-size="15" fill="#3F545A">on your own</text>
+<text x="36" y="695" font-size="15" fill="#3F545A">computer</text>
+<text x="36" y="721" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">llm.py</text>
+<rect x="180" y="592" width="140" height="140" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="192" y="617" font-size="17" fill="#10262B" font-weight="700">Search</text>
+<text x="192" y="638" font-size="15" fill="#3F545A">Finds approved</text>
+<text x="192" y="657" font-size="15" fill="#3F545A">instructions of</text>
+<text x="192" y="676" font-size="15" fill="#3F545A">your department</text>
+<text x="192" y="695" font-size="15" fill="#3F545A">only</text>
+<text x="192" y="721" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">knowledge/</text>
+<rect x="336" y="592" width="140" height="140" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="348" y="617" font-size="17" fill="#10262B" font-weight="700">Tool gate</text>
+<text x="348" y="638" font-size="15" fill="#3F545A">The only way to</text>
+<text x="348" y="657" font-size="15" fill="#3F545A">a tool. Limited</text>
+<text x="348" y="676" font-size="15" fill="#3F545A">and written</text>
+<text x="348" y="695" font-size="15" fill="#3F545A">down</text>
+<text x="348" y="721" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">tools/</text>
+<path d="M94 553V589" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="104" y="577" font-size="15" fill="#3F545A">asks</text>
+<path d="M250 591V553" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="260" y="577" font-size="15" fill="#3F545A">instructions</text>
+<path d="M406 553V589" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="416" y="577" font-size="15" fill="#3F545A">status</text>
+<!-- 4 acting -->
+<rect x="508" y="376" width="484" height="372" rx="12" fill="#FFF6DF" stroke="#E5C36A" stroke-width="1.5"/>
+<text x="524" y="403" font-size="18" fill="#744A00" font-weight="700">4  Acting: plain code, no AI</text>
+<text x="524" y="424" font-size="15" fill="#3F545A">Only an approved action gets through here.</text>
+<rect x="524" y="438" width="452" height="112" rx="8" fill="#fff" stroke="#D99A00" stroke-width="2.5"/>
+<text x="536" y="462" font-size="16" fill="#10262B" font-weight="700">Approval: one exact action, one time</text>
+<text x="536" y="484" font-size="15" fill="#3F545A">IT asks. For the live system a manager decides, and</text>
+<text x="536" y="503" font-size="15" fill="#3F545A">never the person who asked. Valid for 30 minutes.</text>
+<text x="536" y="522" font-size="15" fill="#3F545A">If one detail changes, it is refused.</text>
+<text x="536" y="542" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">approvals/</text>
+<rect x="524" y="592" width="140" height="140" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="536" y="617" font-size="17" fill="#10262B" font-weight="700">Waiting line</text>
+<text x="536" y="638" font-size="15" fill="#3F545A">Approved work</text>
+<text x="536" y="657" font-size="15" fill="#3F545A">waits. A timer</text>
+<text x="536" y="676" font-size="15" fill="#3F545A">looks every</text>
+<text x="536" y="695" font-size="15" fill="#3F545A">5 seconds</text>
+<text x="536" y="721" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">job_queue.py</text>
+<rect x="680" y="592" width="140" height="140" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="692" y="617" font-size="17" fill="#10262B" font-weight="700">Worker</text>
+<text x="692" y="638" font-size="15" fill="#3F545A">Checks the yes</text>
+<text x="692" y="657" font-size="15" fill="#3F545A">again, runs once,</text>
+<text x="692" y="676" font-size="15" fill="#3F545A">then tests the</text>
+<text x="692" y="695" font-size="15" fill="#3F545A">result</text>
+<text x="692" y="721" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">execution/</text>
+<rect x="836" y="592" width="140" height="140" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="848" y="617" font-size="17" fill="#10262B" font-weight="700">Follow-up</text>
+<text x="848" y="638" font-size="15" fill="#3F545A">Result unclear?</text>
+<text x="848" y="657" font-size="15" fill="#3F545A">Looks again later.</text>
+<text x="848" y="676" font-size="15" fill="#3F545A">Never runs it</text>
+<text x="848" y="695" font-size="15" fill="#3F545A">twice</text>
+<text x="848" y="721" font-size="13" fill="#0E5A66" font-family="Consolas,Menlo,monospace">execution/</text>
+<path d="M594 553V589" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="604" y="577" font-size="15" fill="#3F545A">yes</text>
+<path d="M665 662H677" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M821 662H833" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M477 494H521" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<!-- 5 service -->
+<rect x="336" y="806" width="640" height="64" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="348" y="832" font-size="17" fill="#10262B" font-weight="700">The service that is broken</text>
+<text x="348" y="854" font-size="15" fill="#3F545A">In this demo it is a simulation inside the program. Nothing real is restarted.</text>
+<path d="M406 733V803" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="416" y="782" font-size="15" fill="#3F545A">is it healthy?</text>
+<path d="M750 733V803" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="740" y="782" font-size="15" fill="#3F545A" text-anchor="end">restart</text>
+<path d="M906 733V803" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="896" y="782" font-size="15" fill="#3F545A" text-anchor="end">what happened?</text>
+<!-- 6 database -->
+<path d="M94 749V901" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="106" y="828" font-size="15" fill="#3F545A">Both sides save</text>
+<text x="106" y="847" font-size="15" fill="#3F545A">every step</text>
+<rect x="8" y="904" width="984" height="138" rx="12" fill="#E3F0F1" stroke="#B9D3D6" stroke-width="1.5"/>
+<text x="24" y="931" font-size="18" fill="#0E5A66" font-weight="700">5  Database</text>
+<text x="24" y="952" font-size="15" fill="#3F545A">PostgreSQL. Many companies share it, and it hides the rows of every other company by itself.</text>
+<rect x="24" y="966" width="232" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="36" y="991" font-size="17" fill="#10262B" font-weight="700">People</text>
+<text x="36" y="1012" font-size="15" fill="#3F545A">Accounts, sessions, roles</text>
+<rect x="264" y="966" width="232" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="276" y="991" font-size="17" fill="#10262B" font-weight="700">Work</text>
+<text x="276" y="1012" font-size="15" fill="#3F545A">Incidents, approvals, runs</text>
+<rect x="504" y="966" width="232" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="516" y="991" font-size="17" fill="#10262B" font-weight="700">Knowledge</text>
+<text x="516" y="1012" font-size="15" fill="#3F545A">Documents and search data</text>
+<rect x="744" y="966" width="232" height="62" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="756" y="991" font-size="17" fill="#10262B" font-weight="700">The record</text>
+<text x="756" y="1012" font-size="15" fill="#3F545A">Each entry seals the one before</text>
+<!-- 7 outside -->
+<rect x="8" y="1072" width="984" height="158" rx="12" fill="#fff" stroke="#D3DEDF" stroke-width="1.5"/>
+<text x="24" y="1099" font-size="18" fill="#0E5A66" font-weight="700">6  Outside the database</text>
+<text x="24" y="1120" font-size="15" fill="#3F545A">Kept apart, so a change in the database is noticed. In the demo: folders on the same computer.</text>
+<rect x="24" y="1134" width="180" height="82" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="36" y="1159" font-size="17" fill="#10262B" font-weight="700">Alerts</text>
+<text x="36" y="1180" font-size="15" fill="#3F545A">GitHub issue and e-mail,</text>
+<text x="36" y="1199" font-size="15" fill="#3F545A">when set up</text>
+<rect x="217" y="1134" width="180" height="82" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="229" y="1159" font-size="17" fill="#10262B" font-weight="700">Debug view</text>
+<text x="229" y="1180" font-size="15" fill="#3F545A">LangSmith. Off by</text>
+<text x="229" y="1199" font-size="15" fill="#3F545A">default, texts removed</text>
+<rect x="410" y="1134" width="180" height="82" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="422" y="1159" font-size="17" fill="#10262B" font-weight="700">Backups</text>
+<text x="422" y="1180" font-size="15" fill="#3F545A">Encrypted. Restoring</text>
+<text x="422" y="1199" font-size="15" fill="#3F545A">is tested too</text>
+<rect x="603" y="1134" width="180" height="82" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="615" y="1159" font-size="17" fill="#10262B" font-weight="700">Checker</text>
+<text x="615" y="1180" font-size="15" fill="#3F545A">Compares the copies</text>
+<text x="615" y="1199" font-size="15" fill="#3F545A">with the record</text>
+<rect x="796" y="1134" width="180" height="82" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="808" y="1159" font-size="17" fill="#10262B" font-weight="700">Signed copies</text>
+<text x="808" y="1180" font-size="15" fill="#3F545A">The newest fingerprint</text>
+<text x="808" y="1199" font-size="15" fill="#3F545A">of the record</text>
+<path d="M940 1029V1131" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="930" y="1106" font-size="15" fill="#3F545A" text-anchor="end">every hour</text>
+<path d="M795 1175H779" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+</svg>

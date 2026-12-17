@@ -1,6 +1,6 @@
-# Dependabot opens PRs for new versions of the things we pin by hand.
-# It does NOT read requirements.lock (wrong filename for it), so Python packages
-# are updated by us on purpose: edit *.in, re-run uv pip compile, review the diff.
+# Dependabot suggests new versions of what we pin by hand: GitHub Actions, the database image and the web packages.
+# Python packages are not listed here on purpose. We update them ourselves: edit the .in file, run uv pip compile
+# again and read the diff.
 version: 2
 updates:
   - package-ecosystem: github-actions

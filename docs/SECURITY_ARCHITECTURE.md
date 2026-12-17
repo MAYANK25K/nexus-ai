@@ -1,6 +1,6 @@
 # Security Architecture
 
-Status: Phase 0 final review draft (revision 5). Every control below is planned; nothing is implemented yet.
+Status: design document from Phase 0 (revision 5). What is built today, with proof, is in PROJECT_STATUS.md.
 
 ## Principles
 1. The model proposes. Code decides.
@@ -13,7 +13,7 @@ Status: Phase 0 final review draft (revision 5). Every control below is planned;
 |---|---|---|
 | Browser to web and API | All input | Session, CSRF, validation, rate limit |
 | API and worker to PostgreSQL | Every query | Runtime role and row-level security |
-| API to worker through Redis | Job messages | IDs only; worker reloads and reauthorises |
+| API to worker through the job queue | Job messages | IDs only; worker reloads and reauthorises. The queue is a PostgreSQL table, not Redis (D-18) |
 | Agents to tools | Every call | Tool gateway |
 | Worker to MCP server | Requests and responses | Service authentication, schemas, timeouts |
 | Application to model provider | Prompts | Data minimisation, provider policy |
@@ -90,8 +90,8 @@ A queue in the database has one new problem: a worker must see jobs before it kn
 - Sessions rotate after login, password, MFA, email or role change, and can be revoked individually or all at once.
 - MFA is required by permission, not by role name. See MFA and privileged access below.
 - Reauthentication within the last 5 minutes for role changes, MFA reset, invitation of administrators and tracing policy changes.
-- Starting limit: 5 failures per 15 minutes per account and per address, with increasing delay. To be tuned.
-- Local mail catcher in development; an SMTP adapter in deployment.
+- Starting limit: 5 failures per 15 minutes per account and per address, with increasing delay. To be tuned. Built: the 5 per 15 minutes (also per user), without the increasing delay.
+- Local mail catcher in development; an SMTP adapter in deployment. Not built: notifications are recorded but no mail is sent (PROJECT_STATUS.md).
 
 ## MFA and privileged access (Decision D-03)
 Each row in `permissions` has a `requires_mfa` flag. It is true for every `approval.decide.*` permission, user, role, department and document management, agent settings, tracing policy, and `audit.read` and export. In practice this covers IT Operators, Managers, Org Admins and Auditors; Employees do not need it. A golden list in the tests stops a new permission from being added unflagged.
@@ -122,7 +122,7 @@ Every citation opens the real source excerpt. Opening one rechecks the user's te
 ## Tool gateway
 Every call passes, in order: registered tool and version; agent allowlist; user permission; tenant policy; argument schema; rate limit and budget; risk classification; approval record for writes; circuit breaker; execution with timeout; output schema and size check; audit record. Reads are audited too.
 
-Starting limits: 8 agent iterations, 15 tool calls per run, 10 s read timeout, 60 s action timeout, token and cost budgets per run and per tenant. All configurable.
+Starting limits: 8 agent iterations, 15 tool calls per run, 10 s read timeout, 60 s action timeout, token and cost budgets per run and per tenant. All configurable. Built defaults (D-32): 10 iterations, 10 tool calls and 20000 tokens per run; a tool call gets 5 s and 30 calls per minute per tenant and tool. There is no cost budget per tenant yet.
 
 No shell, free SQL, free file access or free HTTP tool exists.
 

@@ -1,21 +1,14 @@
-"""Plain, accessible HTML screens over the existing services (Phase 6 MVP, WEB-02; decision D-34).
+"""The plain HTML pages the server makes itself, under /ui/: sign in, authenticator setup and code, report an incident,
+follow it, investigate it, request the restart, decide, sign out. They work with no script at all, so they also serve
+as the fallback when the React website has not been built.
 
-Sign in, MFA verify and first enrollment, report an incident and follow it (Employee), the incident list, investigate
-and request the restart (IT Operator), pending decisions with the action shown plainly and a fresh TOTP code for every
-decision (Manager), sign out. Visual design is deferred (D-20).
+Two things to know before changing anything here:
+- Every value goes through render(), which escapes it. Only render(), join() and the constants in this file may make
+  Html. Never mark text from a person, a document or a tool as Html by hand.
+- The page policy has no script and no inline style (security.PAGE_CSP), so the CSS is one separate file and a form
+  cannot use JavaScript. Forms carry the CSRF token in a hidden field.
 
-Rules that keep the pages safe:
-- Every route declares exactly one policy(...) (AUTHZ-01, tests/test_api_db.py). The services behind them recheck the
-  permission, the tenant and the department on every request, exactly as for the JSON API.
-- Every value that is not a constant goes through `render`, which HTML-escapes it (quotes included) unless it is
-  already `Html` built by `render` itself. Nothing typed by a person, read from a document or returned by a tool is
-  ever marked `Html` by hand. Incident text, citation snippets, error codes and tool results are shown as text.
-- No script at all, one first-party stylesheet: the page CSP (security.PAGE_CSP) has no 'unsafe-inline' and no
-  script source. Forms POST to this origin with the CSRF token in a hidden field; the middleware checks it and the
-  Origin header (WEB-01).
-- Accessibility basics: lang, one h1 per page and headings in order, a label for every input, errors tied to their
-  field with aria-describedby and aria-invalid, a skip link, a visible focus outline, buttons and links only (works
-  with the keyboard alone).
+The routes only show and forward. The services behind them check role, company and department again on every request.
 """
 import html
 import uuid
@@ -35,8 +28,7 @@ from nexus_api.web.security import (
 PUBLIC, AUTHENTICATED = "public", "authenticated"
 ENVIRONMENTS = ("NONPROD", "PRODUCTION")
 
-# Fixed statements only. Read as nexus_app under forced row security with the tenant (and the user, for the
-# department predicate on chunks) set in the transaction.
+# Fixed SQL, run as nexus_app so row security limits every list to the signed-in company.
 LIST_ALL = ("SELECT i.id, i.title, i.status, r.state, i.created_at FROM incidents i "
             "JOIN workflow_runs r ON r.tenant_id = i.tenant_id AND r.incident_id = i.id "
             "ORDER BY i.created_at DESC, i.id LIMIT 50")
@@ -67,12 +59,24 @@ MESSAGES = {
     "NOT_PENDING": "This request was already decided.",
     "RATE_LIMITED": "Too many attempts. Wait a few minutes and try again.",
     "REAUTH_REQUIRED": "Sign in again to do this.",
+    "TOOL_RATE_LIMITED": "Too many requests to the service right now. Wait a minute and try again.",
+    "TOOL_CIRCUIT_OPEN": "The service is not answering at the moment, so it is paused. Try again in a few minutes.",
+    "TOOL_TIMEOUT": "The service took too long to answer. Try again.",
+    "TOOL_FAILED": "The service reported an error. Nothing was changed. Try again.",
+    "TOOL_OUTPUT_INVALID": "The service gave an answer we could not use. Nothing was changed.",
+    "MODEL_UNAVAILABLE": "The AI model is not available. Nothing was proposed. Try again later.",
+    "MODEL_OUTPUT_INVALID": "The AI model gave an answer we could not use. Nothing was proposed. Try again.",
+    "ROUTE_NOT_ALLOWED": "The AI model chose a route that is not allowed. Nothing was proposed.",
+    "LEAK_BLOCKED": "The search stopped itself, because it met a text that you may not see. Please tell an administrator.",
+    "BUDGET_ITERATIONS": "This request used up its step limit and was stopped on purpose.",
+    "BUDGET_TOOL_CALLS": "This request used up its limit of service calls and was stopped on purpose.",
+    "BUDGET_TOKENS": "This request used up its size limit and was stopped on purpose.",
 }
 
 
-# ---- safe HTML ------------------------------------------------------------------------------------------------
+# Safe HTML
 class Html(str):
-    """Markup that is already safe. Only `render`, `join` and constants in this module make it."""
+    """Markup that is already safe to send. See the note at the top of the file about who may create it."""
 
 
 def esc(value) -> str:
@@ -80,7 +84,7 @@ def esc(value) -> str:
 
 
 def render(template: str, **values) -> Html:
-    """Fill a constant $-template. Every value is HTML-escaped unless it is Html already."""
+    """Fill a $-template. Plain strings are escaped (quotes too); only Html passes through untouched."""
     return Html(Template(template).substitute({k: v if isinstance(v, Html) else esc(v) for k, v in values.items()}))
 
 
@@ -97,7 +101,7 @@ def message(code: str) -> str:
 
 def field(label: str, name: str, *, prefix: str = "f", kind: str = "text", value: str = "", error: str | None = None,
           hint: str | None = None, attrs: Html = NOTHING) -> Html:
-    """One labelled input; its hint and its error are tied to it (aria-describedby, aria-invalid)."""
+    """A label and an input. The hint and the error message are linked to the input for screen readers."""
     fid = f"{prefix}-{name}"
     described = [f"{fid}-hint"] if hint else []
     if error:
@@ -141,6 +145,7 @@ def alert(code: str | None) -> Html:
                   msg=message(code), code=code)
 
 
+# The frame of every page. $nav, $title and $body are filled by render().
 PAGE = """<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -160,6 +165,7 @@ $body
 </html>
 """
 
+# Served as /ui/static/app.css. Kept in Python so there is one file less to ship, and the CSP allows no inline style.
 STYLESHEET = """html { font-family: system-ui, sans-serif; line-height: 1.5; color: #1b1b1b; background: #fff; }
 body { margin: 0 auto; max-width: 52rem; padding: 0 1rem 3rem; }
 .skip { position: absolute; left: -999px; }
@@ -193,10 +199,11 @@ section.decision { border: 1px solid #888; padding: 0 1rem 1rem; margin: 1rem 0;
 
 
 def register(app, policy, *, sign_in, limited_secret, status_of):
-    """Add the page routes. `sign_in` and `limited_secret` are the API's own helpers (same rate limits, AUTH-04)."""
+    """Add the page routes. sign_in and limited_secret come from the JSON API, so both use the same rate limits."""
     settings = app.state.settings
 
     def can(info, perm: str) -> bool:
+        # Only decides what to show. The route policy and the services decide what is allowed.
         return info is not None and perm in permissions.ROLE_PERMISSIONS.get(info.role, ())
 
     def nav(info, raw) -> Html:
@@ -217,6 +224,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
     def page(title: str, body: Html, info=None, raw=None, status: int = 200) -> HTMLResponse:
         return HTMLResponse(render(PAGE, title=title, nav=nav(info, raw), body=body), status_code=status)
 
+    # 303 turns the POST into a GET on the next page, so a reload does not send the form again.
     def redirect(url: str, raw: str | None = None) -> RedirectResponse:
         response = RedirectResponse(url, status_code=303)
         if raw:
@@ -228,7 +236,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
         return response
 
     async def form(request: Request) -> dict:
-        """The urlencoded form as {name: first value}. The middleware already bounded its size."""
+        """The posted form as {name: first value}. Only the names we know are read. Its size is limited earlier."""
         if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/x-www-form-urlencoded":
             return {}
         body = await request.body()
@@ -239,15 +247,13 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
     def raw_of(request: Request) -> str:
         return request.cookies[SESSION_COOKIE]
 
-    # ---- stylesheet and errors ---------------------------------------------------------------------------------
     @app.get("/ui/static/app.css")
     def stylesheet(_=Depends(policy(PUBLIC))):
         return Response(STYLESHEET, media_type="text/css")
 
-    # ---- sign in, MFA, sign out --------------------------------------------------------------------------------
     def login_page(error=None, email="", tenants=(), status=200):
         tenant_html = NOTHING
-        if tenants:
+        if tenants:  # the account belongs to several companies: ask which one
             tenant_html = select("Organisation", "tenant_id", [str(t) for t in tenants], prefix="login")
         body = render(
             '$alert<form method="post" action="/ui/login" novalidate>'
@@ -279,7 +285,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
             out = sign_in(request, email, password, tenant)
         except IdentityError as exc:
             return login_page(str(exc), email, status=status_of(str(exc)))
-        if "raw" not in out:
+        if "raw" not in out:  # no company chosen yet, and there is more than one
             return login_page("TENANT_REQUIRED", email, out["tenants"], status=400)
         return redirect("/ui/mfa", out["raw"])
 
@@ -291,6 +297,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
         return response
 
     def mfa_page(info, raw, error=None, status=200):
+        # One address, two pages: ask for the code, or offer the first-time setup if there is no authenticator yet.
         if app.state.svc.mfa_enrolled(info.user_id):
             body = render(
                 '<p>Enter the 6-digit code from your authenticator app.</p>$alert'
@@ -332,6 +339,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
             secret, uri = app.state.svc.begin_enrollment(raw)
         except IdentityError as exc:
             return mfa_page(info, raw, str(exc), status_of(str(exc)))
+        # The key is shown in groups of four letters to make it easier to type.
         grouped = " ".join(secret[i:i + 4] for i in range(0, len(secret), 4))
         body = render(
             '<p>Add this account to your authenticator app by typing the key below (choose "time-based"). '
@@ -357,9 +365,9 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
         body = render('<p>Your authenticator is set up. Keep these recovery codes somewhere safe. Each works once, '
                       'and they are shown only now.</p><h2>Recovery codes</h2><ul>$items</ul>'
                       '<p><a href="/ui/">Continue</a></p>', items=items)
+        # Confirming replaces the session, so this answer has to carry the new cookie.
         return with_cookie(page("Authenticator set up", body, app.state.svc.validate(raw), raw), raw)
 
-    # ---- home ----------------------------------------------------------------------------------------------------
     @app.get("/ui/")
     def home(request: Request, info=Depends(policy(AUTHENTICATED))):
         raw = raw_of(request)
@@ -381,7 +389,6 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
                       role=info.role, todo=todo, tasks=join(tasks))
         return page("Home", body, info, raw)
 
-    # ---- incidents -----------------------------------------------------------------------------------------------
     def report_page(info, raw, error=None, title="", description="", status=200):
         body = render(
             '<p>Describe what is wrong. An IT Operator will look at it.</p>$alert'
@@ -429,8 +436,8 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
         if not view.citations:
             return render("<p>No citations.</p>")
         items = []
-        for cid, title, snippet in cited(app, info, view):  # audited as CITATIONS_READ
-            if title is None:  # another department's runbook: the id only, never its text
+        for cid, title, snippet in cited(app, info, view):  # this read is written to the audit chain
+            if title is None:  # a runbook of another department: show the id, never the text
                 items.append(render('<li><span class="code">$id</span>: you may not read this source.</li>', id=cid))
             else:
                 items.append(render('<li><p><strong>$title</strong> (untrusted document text, shown as text)</p>'
@@ -465,7 +472,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
     def incident_page(request, info, iid, errors=None, status=200, raw=None):
         raw = raw or raw_of(request)
         errors = errors or {}
-        view = app.state.workflow.status(raw, iid)  # NOT_FOUND for another tenant's or another employee's incident
+        view = app.state.workflow.status(raw, iid)  # NOT_FOUND for another company's or another employee's incident
         with tenant_tx(info) as c:
             text = c.execute(INCIDENT_TEXT, (view.incident_id,)).fetchone()
         parts = [alert(next(iter(errors.values()), None)),
@@ -533,9 +540,9 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
     @app.post("/ui/incidents/{incident_id}/decision")
     def decision_submit(incident_id: uuid.UUID, request: Request, f: dict = Depends(form),
                         info=Depends(policy("incident.read"))):
-        # A fresh TOTP code for every decision (rate limited per user, AUTH-04). The session rotates on success, so
-        # the new cookie goes out with every answer from here on. The approvals service then checks the environment's
-        # decide permission, the requester, the hash and the expiry (APR-01, 02, 06, 07, MFA-06).
+        # Every decision needs a fresh authenticator code. Checking it replaces the session, so each answer from
+        # here on must carry the new cookie. The approvals service then checks the role, the requester, the action
+        # hash and the expiry.
         code, decision = f.get("code", "")[:64], f.get("decision", "")
         if decision not in ("approve", "reject"):
             return incident_page(request, info, incident_id, {"decide": "INPUT_INVALID"}, 400)
@@ -558,7 +565,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
             ids = [r[0] for r in c.execute(AWAITING).fetchall()]
         sections = []
         for iid in ids:
-            view = app.state.workflow.status(raw, iid)  # also moves an expired request to EXPIRED
+            view = app.state.workflow.status(raw, iid)  # this also marks an unanswered request as expired
             if view.state != "AWAITING_APPROVAL" or view.approval_status != "PENDING":
                 continue
             with tenant_tx(info) as c:
@@ -574,7 +581,7 @@ def register(app, policy, *, sign_in, limited_secret, status_of):
 
 
 def error_page(code: str, status: int) -> HTMLResponse:
-    """The page for a refusal before any route ran (no session, wrong role, rate limit). The code is shown as text."""
+    """The page for a refusal that happens before a route runs: no session, wrong role, too many tries."""
     link = render('<p><a href="/ui/login">Sign in</a></p>') if status == 401 else \
         render('<p><a href="/ui/">Back to the home page</a></p>')
     body = render('<p>$msg</p><p>Code: <span class="code" id="error-code">$code</span></p>$link',

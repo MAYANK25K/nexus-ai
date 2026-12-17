@@ -1,4 +1,4 @@
-"""Throwaway feasibility check for D-01 (checkpoint isolation). Not project code."""
+"""A throwaway test for decision D-01: can tenants safely share one checkpoint table? Kept as proof, used nowhere."""
 import os, threading, uuid
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 import psycopg
@@ -30,7 +30,7 @@ with psycopg.connect(H + " user=nexus_owner options=-csearch_path=checkpoints", 
         c.execute(f"CREATE POLICY ckpt ON checkpoints.{t} TO nexus_checkpoint USING ({cond}) WITH CHECK ({cond})")
         c.execute(f"GRANT SELECT, INSERT, UPDATE, DELETE ON checkpoints.{t} TO nexus_checkpoint")
 
-def reset(conn):                      # what the gateway does before a connection goes back
+def reset(conn):                      # clean a connection before the next tenant gets it
     conn.execute("DISCARD ALL")
     conn.execute("SET search_path = checkpoints")
 
@@ -50,7 +50,7 @@ def save(pool, tenant, thread_tenant, text):
 def load(pool, tenant, thread_tenant):
     return run(pool, tenant, lambda s, c: s.get_tuple(cfg(thread_tenant)))
 
-# 1. Does DISCARD ALL break reuse with the saver's usual prepare_threshold=0?
+# The saver prepares its statements (prepare_threshold=0) and DISCARD ALL forgets them. Does reuse still work?
 for threshold in (0, None):
     p = make_pool(threshold)
     try:
@@ -91,7 +91,7 @@ for role in ("nexus_app",):
         except psycopg.errors.InsufficientPrivilege: check(f"CKPT-05 {role} has no access", True)
 p.close()
 
-# CKPT-07 concurrency
+# Many threads of different tenants at the same time: does anybody see a foreign row?
 pool = ConnectionPool(H + " user=nexus_checkpoint", min_size=2, max_size=4, open=True, reset=reset,
     configure=lambda c: c.execute("SET search_path = checkpoints"), kwargs=dict(autocommit=True, prepare_threshold=None, row_factory=dict_row))
 bad = []
@@ -106,7 +106,7 @@ ts = [threading.Thread(target=worker, args=x) for x in ((A,B),(B,A),(A,B),(B,A))
 check("CKPT-07 160 concurrent rounds, no cross-tenant read", not bad, str(bad[:3]))
 pool.close()
 
-# Foreign-key checks and row security
+# Foreign keys ignore row security. Can one tenant use them to learn about another?
 with psycopg.connect(H + " user=nexus_owner", autocommit=True) as c:
     c.execute("CREATE TABLE app.parent(id int primary key, tenant_id uuid not null, unique(tenant_id,id))")
     c.execute("CREATE TABLE app.weak(id serial, tenant_id uuid not null, parent_id int references app.parent(id))")

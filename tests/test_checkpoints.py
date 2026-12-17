@@ -1,7 +1,6 @@
-"""Step 4 checks: CKPT-01 to CKPT-08, the proof gate for LangGraph checkpoints (decision D-01).
+"""The encrypted checkpoint store: tenants cannot reach each other, and planted data is refused.
 
-They run against a real PostgreSQL. On your laptop they are skipped if the database is not
-running; in CI (REQUIRE_DB=1) they must run.
+Needs a real PostgreSQL. Without one these tests are skipped, unless REQUIRE_DB=1 as in CI.
 """
 import inspect
 import os
@@ -41,7 +40,7 @@ def gateway():
 
 
 def ckpt_conn():
-    """Direct SQL as the checkpoint role (what an attacker with that login could do)."""
+    """Plain SQL with the login of the store, which is what an attacker with its password has."""
     c = connect("nexus_checkpoint", os.environ["NEXUS_CHECKPOINT_PASSWORD"])
     c.autocommit = True
     return c
@@ -64,13 +63,20 @@ def test_ckpt_00_gateway_round_trip_works(gateway):
     assert gateway.load(tenant, conv) == STATE
 
 
+def test_ckpt_00_a_second_save_replaces_lists_and_dicts_too(gateway):
+    tenant, conv = new_thread(gateway, {"step": "TRIAGE", "plan": {"STEP": "TRIAGE"}, "done": ["A"]})
+    latest = {"step": "FIX", "plan": {"STEP": "FIX"}, "done": ["A", "B"]}
+    gateway.save(tenant, conv, latest)
+    assert gateway.load(tenant, conv) == latest
+
+
 def test_ckpt_01_other_tenant_cannot_load_or_touch_a_thread(gateway):
     a, conv = new_thread(gateway)
     b = uuid.uuid4()
     assert gateway.load(b, conv) is None  # through the gateway
     gateway.delete(b, conv)               # deleting someone else's thread removes nothing
     assert gateway.load(a, conv) == STATE
-    with ckpt_conn() as c:                # direct SQL with the other tenant's context
+    with ckpt_conn() as c:                # and with plain SQL
         c.execute("SELECT set_config('app.tenant_id', %s, false)", (str(b),))
         assert rows_for(c, a) == [0, 0, 0]
         assert c.execute("DELETE FROM checkpoints.checkpoints").rowcount == 0
@@ -93,7 +99,7 @@ def test_ckpt_02_crafted_payloads_are_not_reconstructed_and_run_no_code(gateway,
         "msgpack": ormsgpack.packb(ormsgpack.Ext(0, ormsgpack.packb(("os", "system", f"touch {marker}")))),
     }
     for kind, blob in crafted.items():
-        with connect_admin() as admin:  # superuser plays the attacker who can write rows directly
+        with connect_admin() as admin:  # an attacker who can write to the table
             changed = admin.execute("UPDATE checkpoints.checkpoint_blobs SET type = %s, blob = %s WHERE thread_id = %s",
                                     (kind, blob, f"{tenant}:{conv}")).rowcount
         assert changed >= 1, "state should have produced at least one blob row"
@@ -113,7 +119,7 @@ def test_ckpt_03_missing_context_returns_no_rows_and_rejects_writes(gateway):
 
 
 def test_ckpt_04_pooled_connection_carries_no_tenant_context(gateway):
-    new_thread(gateway)  # the pool has ONE connection, so the next borrow is the same one
+    new_thread(gateway)  # the pool has one connection, so the next user gets the same one
     with gateway.connection_context_for_tests() as c:
         value = c.execute("SELECT current_setting('app.tenant_id', true) AS v").fetchone()["v"]
         assert not value, f"tenant context leaked: {value!r}"
@@ -134,7 +140,7 @@ def test_ckpt_05_roles_are_separated(gateway):
 
 
 def test_ckpt_06_only_the_gateway_uses_the_saver_and_callers_cannot_pick_a_thread(gateway):
-    allowed = {"apps/api/nexus_api/checkpoint_gateway.py", "db/setup.py"}  # setup only creates the tables
+    allowed = {"apps/api/nexus_api/checkpoint_gateway.py", "db/setup.py"}  # setup only creates its tables
     offenders = []
     for path in ROOT.rglob("*.py"):
         rel = path.relative_to(ROOT).as_posix()
@@ -164,7 +170,7 @@ def test_ckpt_07_concurrent_tenants_never_see_each_other(gateway):
                     bad.append("own data wrong")
                 if gw.load(me, other_conv) is not None or gw.load(other_tenant, mine) is not None:
                     bad.append("cross-tenant read")
-            except Exception as exc:  # any error is a failure of the proof
+            except Exception as exc:  # an error is as bad as a wrong answer
                 bad.append(repr(exc))
 
     threads = [threading.Thread(target=work, args=a) for a in
@@ -183,7 +189,7 @@ def test_ckpt_08_unencrypted_data_is_rejected_and_state_holds_only_ids_and_codes
     assert changed >= 1
     with pytest.raises(ValueError, match="unencrypted"):
         gateway.load(tenant, conv)
-    # Free text, secrets and unknown objects are refused before anything is saved.
+    # Free text and unknown objects are refused before anything is saved.
     for bad in ({"note": "my password is hunter2"}, {"plan": {"STEP": "please reset bob's password"}}, {"x": 1.5},
                 {"x": object()}):
         with pytest.raises(StateRejected):

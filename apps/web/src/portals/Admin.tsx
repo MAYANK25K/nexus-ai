@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { call, explain } from '../api'
 import { person, ROLE_NAMES, when } from '../format'
-import { useLoad } from '../hooks'
+import { useLoad, useOneAtATime } from '../hooks'
 import type { Me, Person, Role } from '../types'
 import { CodeInput, Loading, Modal, Note, Pill, Problem } from '../ui'
 
@@ -33,7 +33,7 @@ export default function Admin({ me }: { me: Me }) {
       {!data ? <Loading error={error} retry={reload} /> : <>
         <table className="tbl">
           <thead><tr><th scope="col">Person</th><th scope="col">Role</th><th scope="col">Sign-in code</th>
-            <th scope="col">Status</th><td></td></tr></thead>
+            <th scope="col">Status</th><th scope="col"><span className="sr">Actions</span></th></tr></thead>
           <tbody>{shown.map((p) => (
             <tr key={p.user_id}>
               <td><b>{person(p.email)}</b><small>{p.email}</small></td>
@@ -62,8 +62,8 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
   const [done, setDone] = useState('')
   const name = person(p.email)
 
-  const run = async (work: () => Promise<string>) => {
-    if (busy) return
+  const once = useOneAtATime()
+  const run = (work: () => Promise<string>) => once(async () => {
     setBusy(true)
     setError('')
     setDone('')
@@ -76,7 +76,7 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
     setCode('')
     await onChanged()
     setBusy(false)
-  }
+  })
   const submit = (e: FormEvent) => {
     e.preventDefault()
     void run(async () => {
@@ -103,14 +103,14 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
         <button type="button" aria-pressed={what === 'role'} onClick={() => setWhat('role')}>Change role</button>
       </div>
       {what === 'reset' && p.reset_id ? <>
-        <Note tone="amb"><b>A reset is running.</b> It takes effect {when(p.reset_effective_at)}. {name} can cancel it too.</Note>
+        <Note tone="amb"><b>A reset is running.</b> It takes effect {when(p.reset_effective_at)}. Until then it can be cancelled here.</Note>
         <button type="button" className="btn" disabled={busy} onClick={cancel}>Cancel the reset</button></>
         : what === 'reset' && !p.mfa
           ? <p>{name} has no sign-in code yet, so there is nothing to reset. It is set up at the next sign-in.</p>
           : <form onSubmit={submit}>
             <dl className="answers">{what === 'reset' ? <>
               <dt>Takes effect</dt><dd>In 24 hours, not now</dd>
-              <dt>Can cancel</dt><dd>{name}, or any Org Admin, before then</dd>
+              <dt>Can cancel</dt><dd>Any Org Admin, on this page, before then</dd>
               <dt>Afterwards</dt><dd>{name} is signed out and must set up a new code</dd></>
               : <><dt>Takes effect</dt><dd>At once. {name} is signed out everywhere</dd></>}
               <dt>Recorded</dt><dd>In the audit record, with your name</dd></dl>

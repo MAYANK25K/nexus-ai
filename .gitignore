@@ -1,4 +1,4 @@
-# Secrets: never committed
+# Secrets, never committed
 .env
 .env.*
 !.env.example
@@ -20,12 +20,13 @@ dist/
 .DS_Store
 Thumbs.db
 
-# Backups and keys: never committed (Step 7)
+# Backups and keys, never committed
 backups/
 *.pem
 
+# Uploaded files waiting to be checked
 uploads_quarantine/
 
-# Made by tools/demo.py on your computer: signing key folder and anchor copies
+# Made by tools/demo.py on your computer: the signing key and the audit anchor copies
 keys/
 anchors/

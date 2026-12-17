@@ -1,9 +1,9 @@
-"""Browser-facing protections: session cookie, CSRF token plus Origin check (WEB-01), security headers (WEB-03).
+"""What protects a signed-in person in their browser: the session cookie, the check that a request really comes from
+our own website, and the headers that tell the browser what a page may do.
 
-The plain HTML screens live under PAGE_PREFIX (web/screens.py, decision D-34). Their forms cannot set a header, so for
-those paths the CSRF token may also come from the form field `csrf_token`; the Origin check is the same. Pages get
-their own Content-Security-Policy (PAGE_CSP: one first-party stylesheet and same-origin form posts, no script at all)
-and Referrer-Policy same-origin, because with no-referrer browsers send `Origin: null` on a same-origin form POST.
+The middle one is against CSRF: another website makes your browser send a request here, and the browser adds your
+cookie by itself. So the cookie alone is never enough. The request must also name our address in its Origin header and
+carry a token that other websites cannot read.
 """
 import hashlib
 import hmac
@@ -23,19 +23,22 @@ from ops.logs import Safe, event
 
 log = logging.getLogger("nexus.web")
 
-SESSION_COOKIE = "__Host-nexus_session"  # __Host-: Secure, Path=/, no Domain, so no sibling site can set or read it
+# Browsers accept a name with __Host- only for a secure cookie that belongs to this one host. So another site under the
+# same domain cannot plant a session of its own here.
+SESSION_COOKIE = "__Host-nexus_session"
 CSRF_HEADER = "X-CSRF-Token"
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
-# These act WITHOUT the current session (a stale cookie may be present), so they need the Origin check only.
+# Nobody is signed in yet on these, so there is no token to send. An old cookie may still be there. Origin is checked.
 NO_SESSION_PATHS = {"/auth/login", "/auth/password/reset/request", "/auth/password/reset/confirm", "/ui/login"}
-PAGE_PREFIX = "/ui/"
+PAGE_PREFIX = "/ui/"  # the plain pages without JavaScript, see screens.py
 CSRF_FIELD = "csrf_token"
 FORM_TYPE = "application/x-www-form-urlencoded"
-MAX_FORM_BYTES = 64 * 1024  # the largest form (an incident) is far below this
-# https with any host, or plain http only for this computer during development
+MAX_FORM_BYTES = 64 * 1024  # for JSON too; the largest request, an incident report, is far smaller
+UPLOAD = re.compile(r"^/documents/[^/]+/upload$")  # files may be bigger; that route counts the bytes itself
+# https, or plain http on your own computer only
 ORIGIN = re.compile(r"^(https://[a-z0-9.-]+(:\d{1,5})?|http://(localhost|127\.0\.0\.1)(:\d{1,5})?)$")
 
-# An API returns JSON only, so the policy forbids everything a page could load.
+# For JSON answers. They load nothing, so everything is forbidden.
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
     "X-Content-Type-Options": "nosniff",
@@ -47,19 +50,20 @@ SECURITY_HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     "Cache-Control": "no-store",
 }
-# Pages: no script anywhere, styles only from our own stylesheet, forms only to this origin, never framed.
+# For the plain pages: our stylesheet and our forms, no script at all. Referrer-Policy differs from the others because
+# with no-referrer a browser sends "Origin: null" with a form, and our own Origin check would refuse it.
 PAGE_CSP = ("default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; "
             "base-uri 'none'")
 PAGE_HEADERS = {**SECURITY_HEADERS, "Content-Security-Policy": PAGE_CSP, "Referrer-Policy": "same-origin"}
 
-# The React portals (D-38): scripts, styles and fonts from our own files only, requests to this origin only. No inline
-# script, no eval, no other site, and the browser refuses to turn a string into HTML or script (trusted types).
+# For the website: only files and requests of our own, no code inside the HTML. The trusted-types part makes the browser
+# refuse to turn any text into HTML, so an injected script has no way in even if we forget to escape something.
 PORTAL_PREFIX = "/app/"
 PORTAL_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; "
               "connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; "
               "require-trusted-types-for 'script'; trusted-types 'none'")
 PORTAL_HEADERS = {**SECURITY_HEADERS, "Content-Security-Policy": PORTAL_CSP}
-# The build puts a hash of the content in these names, so a browser may keep them. Everything else is never stored.
+# The names of these files change with their content, so browsers may keep them. Nothing else may be stored.
 ASSET_HEADERS = {**PORTAL_HEADERS, "Cache-Control": "public, max-age=31536000, immutable"}
 
 
@@ -68,7 +72,7 @@ def is_page(path: str) -> bool:
 
 
 def form_value(body: bytes, name: str) -> str:
-    """The first value of `name` in a urlencoded body, or "" (never raises)."""
+    """One field of a submitted form, or "" if it is missing or the form is broken."""
     try:
         values = parse_qs(body.decode("utf-8"), keep_blank_values=True, max_num_fields=50, strict_parsing=False)
     except (UnicodeDecodeError, ValueError):
@@ -86,8 +90,8 @@ def headers_for(path: str, status: int) -> dict:
 
 @dataclass(frozen=True)
 class WebSettings:
-    origin: str          # the one web origin allowed to send unsafe requests, e.g. https://nexus.example.com
-    csrf_key: bytes = field(repr=False)      # 32 bytes, outside the database
+    origin: str          # our own address exactly as the browser shows it, e.g. https://nexus.example.com
+    csrf_key: bytes = field(repr=False)      # 32 bytes; repr=False keeps it out of error reports
     environment: str = "local"
 
     @classmethod
@@ -105,7 +109,7 @@ class WebSettings:
 
 
 def csrf_token(settings: WebSettings, session_raw: str) -> str:
-    """Bound to the session: a new session (login, MFA, rotation) means a new token, and nothing is stored."""
+    """Computed from the session, so it needs no storage and is worthless with any other session."""
     return hmac.new(settings.csrf_key, b"csrf:" + session_raw.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
@@ -119,7 +123,7 @@ def clear_session_cookie(response) -> None:
 
 
 class SecurityMiddleware(BaseHTTPMiddleware):
-    """Runs on every request: CSRF and Origin for unsafe methods, then security headers on every response."""
+    """Refuses requests that do not come from our own website, and puts the security headers on the answers."""
 
     def __init__(self, app, settings: WebSettings):
         super().__init__(app)
@@ -129,32 +133,36 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         if request.method not in UNSAFE_METHODS:
             return True
         if request.headers.get("origin") != self.settings.origin:
-            return False  # a missing Origin is refused too: browsers send it on every unsafe request
+            return False  # no Origin at all is refused as well, since browsers always send one here
         session = request.cookies.get(SESSION_COOKIE)
         if session is None or request.url.path in NO_SESSION_PATHS:
-            return True  # nothing to ride on (login, reset); Origin was checked
+            return True  # without a session there is nothing to abuse
         sent = request.headers.get(CSRF_HEADER, "")
         if not sent and is_page(request.url.path) and \
                 request.headers.get("content-type", "").split(";")[0].strip().lower() == FORM_TYPE:
-            sent = form_value(await request.body(), CSRF_FIELD)  # size checked in dispatch before this read
-        return hmac.compare_digest(sent, csrf_token(self.settings, session))
+            # A plain HTML form cannot set a header, so the token comes as a field.
+            sent = form_value(await request.body(), CSRF_FIELD)
+        # As bytes, because compare_digest() crashes on text with characters such as an accented letter.
+        return hmac.compare_digest(sent.encode("utf-8"), csrf_token(self.settings, session).encode("ascii"))
 
     async def dispatch(self, request, call_next):
-        page = is_page(request.url.path)
-        too_big = page and request.method in UNSAFE_METHODS and not _length_ok(request.headers.get("content-length"))
-        if too_big:
-            response = JSONResponse({"code": "FORM_TOO_LARGE"}, status_code=413)
+        path = request.url.path
+        # Checked before anything reads the body. Otherwise a stranger could fill our memory with one huge sign-in.
+        if request.method in UNSAFE_METHODS and not UPLOAD.match(path) and not _length_ok(request.headers):
+            code = "FORM_TOO_LARGE" if is_page(path) else "REQUEST_TOO_LARGE"
+            response = JSONResponse({"code": code}, status_code=413)
         elif await self._csrf_ok(request):
             response = await call_next(request)
         else:
             response = JSONResponse({"code": "CSRF_FAILED"}, status_code=403)
-        for name, value in headers_for(request.url.path, response.status_code).items():
+        for name, value in headers_for(path, response.status_code).items():
             response.headers[name] = value
         return response
 
 
 class RequestLog(BaseHTTPMiddleware):
-    """One log line per request (LOG-01): the route TEMPLATE, never the raw path, query, headers or body."""
+    """One log line per request. It names the route ("/incidents/{incident_id}") and not the real path, because a path
+    or a query can contain personal data."""
 
     async def dispatch(self, request, call_next):
         request_id, started, status = uuid.uuid4(), time.monotonic(), 500
@@ -170,6 +178,10 @@ class RequestLog(BaseHTTPMiddleware):
                   duration_ms=int((time.monotonic() - started) * 1000))
 
 
-def _length_ok(value: str | None) -> bool:
-    """Page forms must declare their size (browsers always do) and stay under MAX_FORM_BYTES."""
-    return value is not None and value.isdigit() and int(value) <= MAX_FORM_BYTES
+def _length_ok(headers) -> bool:
+    """A body sent in pieces has no size to check, so it is refused. Browsers always send the size. Neither header means
+    that there is no body."""
+    value = headers.get("content-length")
+    if value is None:
+        return "transfer-encoding" not in headers
+    return value.isdigit() and int(value) <= MAX_FORM_BYTES

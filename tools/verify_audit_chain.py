@@ -1,8 +1,9 @@
-"""Verify every audit chain as nexus_audit_verify and raise SEV1 on any finding (AUD-01, AUD-09).
+"""Check the whole audit record and send an alert if it was changed.
 
-Run nightly, after every restore and before every audit export:
     python tools/verify_audit_chain.py
-Exit codes: 0 intact, 2 tampering found (alert sent), 3 tampering found AND the alert could not be delivered.
+
+Run it every night and after every restore. Nothing in this project starts it for you, so add it to Task Scheduler or
+cron. Exit codes: 0 intact, 2 changed and an alert was sent, 3 changed but the alert could not be sent.
 """
 import os
 import sys

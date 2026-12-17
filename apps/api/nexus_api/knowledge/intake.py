@@ -1,8 +1,10 @@
-"""Upload intake (FILE-01): decide whether bytes may enter quarantine at all.
+"""The first check of an upload: may these bytes be stored at all?
 
-The type comes from the bytes (magic numbers and structure), never from the client's file name or content-type.
-Allowed: UTF-8 text (text/plain, text/markdown) and DOCX. PDF is recognised and refused as UNSUPPORTED_YET.
-Every refusal carries a stable code; nothing here returns free text from the file.
+We look at the bytes and do not believe the file name or the type the browser sends, because an attacker picks both.
+Text and Word files (DOCX) are allowed. PDF is recognised and refused, since we have no parser for it.
+
+A DOCX is a ZIP archive, so most of this file is about hostile archives: a tiny file that unpacks to gigabytes, names
+like ../../etc/passwd, links, and archives inside archives.
 """
 import hashlib
 import io
@@ -11,6 +13,7 @@ import re
 import unicodedata
 import uuid
 import zipfile
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -18,7 +21,7 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 MAX_ZIP_ENTRIES = 1000
 MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_COMPRESSION_RATIO = 100
-RATIO_FLOOR_BYTES = 1024 * 1024  # small outputs may compress well without being a threat
+RATIO_FLOOR_BYTES = 1024 * 1024  # below 1 MB a high ratio is normal and harmless
 MAX_NAME_LENGTH = 100
 
 CODES = ("EMPTY", "FILE_TOO_LARGE", "FILE_TYPE", "UNSUPPORTED_YET", "BAD_ENCODING", "NUL_BYTE", "ARCHIVE_BOMB",
@@ -35,7 +38,7 @@ UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
 
 
 class IntakeRejected(Exception):
-    """The upload was refused. `code` is one of CODES."""
+    """The upload was refused. `code` is one of CODES, never text from the file."""
 
     def __init__(self, code: str):
         super().__init__(code)
@@ -43,19 +46,19 @@ class IntakeRejected(Exception):
 
 
 class UploadConfigError(RuntimeError):
-    """NEXUS_UPLOAD_DIR is not set or not usable: uploads fail closed."""
+    """NEXUS_UPLOAD_DIR is missing. Uploads stop instead of writing to some guessed folder."""
 
 
 @dataclass(frozen=True)
 class Accepted:
     media_type: str
-    safe_name: str  # display only; never used as a path
+    safe_name: str  # for display, never for a path
     size: int
     sha256: str
 
 
 def sanitize_filename(name) -> str:
-    """A harmless display name: no directories, no control or odd characters, bounded length. Never a storage path."""
+    """A harmless name for display. Files are stored under a random id instead, see storage_path()."""
     text = unicodedata.normalize("NFKC", str(name or ""))
     text = text.replace("\\", "/").rsplit("/", 1)[-1]
     text = UNSAFE_NAME_CHARS.sub("_", text).lstrip(".")
@@ -63,7 +66,6 @@ def sanitize_filename(name) -> str:
 
 
 def upload_dir() -> Path:
-    """The quarantine directory from NEXUS_UPLOAD_DIR. Fails closed when it is unset or missing."""
     raw = os.environ.get("NEXUS_UPLOAD_DIR", "").strip()
     if not raw:
         raise UploadConfigError("NEXUS_UPLOAD_DIR is not set")
@@ -74,7 +76,7 @@ def upload_dir() -> Path:
 
 
 def storage_path(directory: Path, file_id: uuid.UUID) -> Path:
-    """The only way a stored file gets its name: a random id plus a fixed suffix, never user input."""
+    """A random id plus a fixed ending. Nothing the user typed can reach the path."""
     if not isinstance(file_id, uuid.UUID):
         raise TypeError("file_id must be a UUID")
     return directory / f"{file_id}.quarantine"
@@ -82,6 +84,7 @@ def storage_path(directory: Path, file_id: uuid.UUID) -> Path:
 
 def write_quarantined(directory: Path, file_id: uuid.UUID, data: bytes) -> Path:
     path = storage_path(directory, file_id)
+    # O_EXCL refuses to overwrite an existing file, and 0o600 keeps other accounts out on Linux and Mac.
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
@@ -107,7 +110,7 @@ def check_docx(data: bytes) -> None:
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
         infos = archive.infolist()
-    except (zipfile.BadZipFile, ValueError, OSError):
+    except (zipfile.BadZipFile, NotImplementedError, ValueError, OSError):
         raise IntakeRejected("BAD_ARCHIVE") from None
     with archive:
         if len(infos) > MAX_ZIP_ENTRIES:
@@ -116,12 +119,16 @@ def check_docx(data: bytes) -> None:
         for info in infos:
             check_zip_name(info.filename)
             if info.filename in seen:
-                raise IntakeRejected("PATH_TRICK")  # duplicate names show different content to different readers
+                raise IntakeRejected("PATH_TRICK")  # with two entries of one name, two programs may read different text
             seen.add(info.filename)
             if (info.external_attr >> 16) & 0o170000 == 0o120000:
-                raise IntakeRejected("PATH_TRICK")  # symlink entry
+                raise IntakeRejected("PATH_TRICK")  # a symbolic link
             if info.flag_bits & 0x1:
                 raise IntakeRejected("ENCRYPTED")
+            # Word uses only these two. The others are a risk: older Python versions unpack bzip2 and LZMA without a limit,
+            # so a few hundred bytes could fill the memory of the web server.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise IntakeRejected("BAD_ARCHIVE")
             total += info.file_size
             if total > MAX_UNCOMPRESSED_BYTES:
                 raise IntakeRejected("ARCHIVE_BOMB")
@@ -133,21 +140,22 @@ def check_docx(data: bytes) -> None:
             raise IntakeRejected("ARCHIVE_BOMB")
         if "[Content_Types].xml" not in seen or "word/document.xml" not in seen:
             raise IntakeRejected("FILE_TYPE")
+        # The names can lie, so also look at the first bytes of every entry.
         for info in infos:
             if info.is_dir():
                 continue
             try:
                 with archive.open(info) as entry:
                     head = entry.read(8)
-            except (zipfile.BadZipFile, NotImplementedError, RuntimeError, OSError, EOFError, ValueError):
+            except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, OSError, EOFError, ValueError):
                 raise IntakeRejected("BAD_ARCHIVE") from None
             if head.startswith(ARCHIVE_MAGICS):
                 raise IntakeRejected("NESTED_ARCHIVE")
 
 
 def validate_upload(data: bytes, filename=None) -> Accepted:
-    """Return what the bytes are, or raise IntakeRejected. The file name only picks plain vs markdown for text that has
-    already passed the byte checks; it can never turn a binary into text."""
+    """Say what the bytes are, or raise IntakeRejected. The file name only decides between plain text and markdown, and
+    only for bytes that already passed as text."""
     if not isinstance(data, (bytes, bytearray)):
         raise IntakeRejected("FILE_TYPE")
     data = bytes(data)

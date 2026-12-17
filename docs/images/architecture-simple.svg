@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 520" width="1000" height="520" role="img" aria-labelledby="t d" font-family="'Atkinson Hyperlegible','Segoe UI',Helvetica,Arial,sans-serif">
+<title id="t">How NEXUS works, from the report to the fix</title>
+<desc id="d">People are in the upper row and NEXUS in the lower row. 1: Anna from the shop reports a problem. 2: Omar from IT picks the broken part. 3: NEXUS checks it and suggests a fix. 4: Omar asks for approval. 5: Maria, the manager, decides. 6 and 7: after a yes, NEXUS restarts it once and checks it. 8: Anna sees that it is fixed. After a no, or no answer in 30 minutes, nothing runs. Every step is recorded.</desc>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0E5A66"/></marker></defs>
+<rect width="1000" height="520" rx="14" fill="#F2F6F6"/>
+<!-- people -->
+<rect x="8" y="12" width="984" height="208" rx="12" fill="#fff" stroke="#D3DEDF" stroke-width="1.5"/>
+<text x="24" y="40" font-size="14" fill="#0E5A66" font-weight="700">PEOPLE</text>
+<!-- NEXUS -->
+<rect x="8" y="268" width="984" height="150" rx="12" fill="#E3F0F1" stroke="#B9D3D6" stroke-width="1.5"/>
+<text x="24" y="402" font-size="14" fill="#0E5A66" font-weight="700">NEXUS</text>
+<rect x="20" y="100" width="176" height="104" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="32" y="125" font-size="17" fill="#10262B" font-weight="700">1  Anna, shop</text>
+<text x="32" y="146" font-size="15" fill="#3F545A">Writes: “Customers</text>
+<text x="32" y="165" font-size="15" fill="#3F545A">cannot pay.”</text>
+<rect x="216" y="100" width="176" height="104" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="228" y="125" font-size="17" fill="#10262B" font-weight="700">2  Omar, IT</text>
+<text x="228" y="146" font-size="15" fill="#3F545A">Picks the broken</text>
+<text x="228" y="165" font-size="15" fill="#3F545A">part and presses</text>
+<text x="228" y="184" font-size="15" fill="#3F545A">“Check it”.</text>
+<rect x="412" y="100" width="176" height="104" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="424" y="125" font-size="17" fill="#10262B" font-weight="700">4  Omar, IT</text>
+<text x="424" y="146" font-size="15" fill="#3F545A">Reads the suggestion</text>
+<text x="424" y="165" font-size="15" fill="#3F545A">and asks a manager</text>
+<text x="424" y="184" font-size="15" fill="#3F545A">to approve it.</text>
+<rect x="608" y="100" width="176" height="104" rx="8" fill="#FFF6DF" stroke="#D99A00" stroke-width="2.5"/>
+<text x="620" y="125" font-size="17" fill="#10262B" font-weight="700">5  Maria, manager</text>
+<text x="620" y="146" font-size="15" fill="#3F545A">Sees one question:</text>
+<text x="620" y="165" font-size="15" fill="#3F545A">restart it, yes</text>
+<text x="620" y="184" font-size="15" fill="#3F545A">or no?</text>
+<rect x="804" y="100" width="176" height="104" rx="8" fill="#E2F3E8" stroke="#17693F" stroke-width="1.5"/>
+<text x="816" y="125" font-size="17" fill="#10262B" font-weight="700">8  Anna, shop</text>
+<text x="816" y="146" font-size="15" fill="#3F545A">Sees:</text>
+<text x="816" y="165" font-size="15" fill="#3F545A">“This is fixed”.</text>
+<rect x="216" y="284" width="372" height="96" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="228" y="309" font-size="17" fill="#10262B" font-weight="700">3  NEXUS checks and suggests</text>
+<text x="228" y="330" font-size="15" fill="#3F545A">Looks at that part, reads the approved</text>
+<text x="228" y="349" font-size="15" fill="#3F545A">instructions, and the AI suggests one fix.</text>
+<rect x="608" y="284" width="176" height="96" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="620" y="309" font-size="17" fill="#10262B" font-weight="700">6  NEXUS restarts</text>
+<text x="620" y="330" font-size="15" fill="#3F545A">Exactly that part.</text>
+<text x="620" y="349" font-size="15" fill="#3F545A">Once.</text>
+<rect x="804" y="284" width="176" height="96" rx="8" fill="#fff" stroke="#8FA5A8" stroke-width="1.5"/>
+<text x="816" y="309" font-size="17" fill="#10262B" font-weight="700">7  NEXUS checks</text>
+<text x="816" y="330" font-size="15" fill="#3F545A">Does it really</text>
+<text x="816" y="349" font-size="15" fill="#3F545A">work again?</text>
+<path d="M197 152H213" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M304 205V281" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M500 283V207" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M589 152H605" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M696 206V281" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<text x="708" y="250" font-size="16" fill="#10262B" font-weight="700">Yes</text>
+<path d="M785 332H801" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M892 283V207" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<path d="M696 98V65" fill="none" stroke="#0E5A66" stroke-width="2.5" marker-end="url(#a)"/>
+<rect x="474" y="24" width="444" height="38" rx="19" fill="#FCEBE9" stroke="#A8201A" stroke-width="1.5"/>
+<text x="696" y="49" font-size="16" fill="#7C1612" font-weight="700" text-anchor="middle">No, or no answer in 30 minutes: nothing runs</text>
+<!-- record -->
+<rect x="8" y="438" width="984" height="66" rx="12" fill="#0A343C" stroke="#0A343C" stroke-width="1.5"/>
+<text x="24" y="466" font-size="14" fill="#FFC440" font-weight="700">THE RECORD</text>
+<text x="24" y="489" font-size="16" fill="#fff">Every step is written down: who, what and when. Lena, the auditor, can check that nobody changed it later.</text>
+</svg>

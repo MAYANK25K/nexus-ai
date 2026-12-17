@@ -1,4 +1,4 @@
-"""Error codes map to the HTTP status a client can act on. Golden table: change it on purpose, never by accident."""
+"""Programs that use the API rely on these HTTP statuses, so a change here has to be made on purpose."""
 import pytest
 
 from nexus_api.web.app import STATUS
@@ -7,7 +7,7 @@ GOLDEN = {
     "TOOL_RATE_LIMITED": 429, "TOOL_CIRCUIT_OPEN": 503, "TOOL_TIMEOUT": 504,
     "TOOL_FAILED": 502, "TOOL_OUTPUT_INVALID": 502,
     "BUDGET_ITERATIONS": 422, "BUDGET_TOOL_CALLS": 422, "BUDGET_TOKENS": 422,
-    "MODEL_UNAVAILABLE": 503, "MODEL_OUTPUT_INVALID": 502, "ROUTE_NOT_ALLOWED": 502,
+    "MODEL_UNAVAILABLE": 503, "MODEL_OUTPUT_INVALID": 502, "ROUTE_NOT_ALLOWED": 502, "LEAK_BLOCKED": 503,
     "SESSION_INVALID": 401, "FORBIDDEN": 403, "MFA_REQUIRED": 403, "REAUTH_REQUIRED": 403, "NOT_FOUND": 404,
 }
 

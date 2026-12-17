@@ -1,6 +1,5 @@
--- Phase 2b: approval requests for proposed actions (APR-01 to 03, 05 to 08, 11, 12; MFA-06). Runs as nexus_owner.
--- The action and its hash are written once and never change. A decision moves PENDING to exactly one final state,
--- and an approval is consumed (handed to the executor) at most once.
+-- Requests for permission to run one action. The application checks the rules first (approvals/service.py). This file
+-- repeats the most important ones, so that a bug in the application cannot break them.
 CREATE TABLE IF NOT EXISTS app.approval_requests (
     id           uuid PRIMARY KEY,
     tenant_id    uuid NOT NULL REFERENCES app.tenants (id),
@@ -16,14 +15,15 @@ CREATE TABLE IF NOT EXISTS app.approval_requests (
     decided_by   uuid REFERENCES app.users (id),
     decided_at   timestamptz,
     consumed_at  timestamptz,
-    CHECK (decided_by <> requested_by),                                            -- APR-06, also in the database
+    CHECK (decided_by <> requested_by),                                            -- nobody says yes to themselves
     CHECK (expires_at > created_at),
     CHECK ((status IN ('APPROVED', 'REJECTED')) = (decided_by IS NOT NULL AND decided_at IS NOT NULL)),
-    CHECK (consumed_at IS NULL OR status = 'APPROVED')                             -- only an approval can be used
+    CHECK (consumed_at IS NULL OR status = 'APPROVED')                             -- only a yes can be used
 );
 CREATE INDEX IF NOT EXISTS approval_requests_tenant_status ON app.approval_requests (tenant_id, status);
 
--- Guards that hold even for the owner: the approved content cannot change, a final state is final, a use is final.
+-- A grant does not stop the owner of the table, a trigger does. What was asked cannot be edited, an answer cannot be
+-- changed, and a used approval stays used.
 CREATE OR REPLACE FUNCTION app.approval_requests_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.requested_by <> OLD.requested_by
@@ -50,11 +50,11 @@ CREATE TRIGGER approval_requests_guard BEFORE UPDATE ON app.approval_requests
 ALTER TABLE app.approval_requests ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.approval_requests FORCE ROW LEVEL SECURITY;
 
--- Runtime role: its own tenant only. Another tenant's approval simply does not exist (APR-08).
+-- The application sees one tenant. Approvals of other tenants do not exist for it.
 DROP POLICY IF EXISTS tenant_isolation ON app.approval_requests;
 CREATE POLICY tenant_isolation ON app.approval_requests TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
--- No DELETE, and UPDATE only on the decision columns: the action and its hash cannot be rewritten by the app.
+-- It may fill in the decision, but it cannot delete a request or touch the action and its hash.
 GRANT SELECT, INSERT ON app.approval_requests TO nexus_app;
 GRANT UPDATE (status, decided_by, decided_at, consumed_at) ON app.approval_requests TO nexus_app;

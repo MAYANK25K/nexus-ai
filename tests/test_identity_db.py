@@ -1,6 +1,6 @@
-"""Phase 2, step 1: AUTH-02 (no account enumeration), password storage, and database-level isolation of identity data.
+"""Password storage and the login check, and who may read the user tables in the database.
 
-Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Without a database these tests are skipped, unless REQUIRE_DB=1 is set.
 """
 import os
 import uuid
@@ -56,6 +56,7 @@ def test_login_success_returns_user_and_memberships(ids):
 
 
 def test_auth02_unknown_email_and_wrong_password_look_identical(ids, monkeypatch):
+    """Counts hash checks instead of measuring time, because a timing test fails at random on a busy computer."""
     email = new_email()
     ids.create_user(email, PASSWORD)
     calls = []
@@ -88,7 +89,7 @@ def test_policy_and_duplicate_email(ids):
     ids.create_user(email, PASSWORD)
     with pytest.raises(IdentityError, match="EMAIL_TAKEN"):
         ids.create_user(email.upper(), PASSWORD)
-    assert ids.authenticate(email, "x" * 500) == FAILED  # huge input is refused without hashing it
+    assert ids.authenticate(email, "x" * 500) == FAILED
 
 
 def test_old_hash_is_upgraded_at_login(ids):

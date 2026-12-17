@@ -1,13 +1,13 @@
 # PROJECT_STATUS
 
-Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). After the MVP: the React portals (Phase 6).
+Updated: 17 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). The React portals came after the `v1.0.0-mvp` tag (PRs #44 and #45), and so did the last full read before the public release (PR #47).
 
 A control is "implemented" only if this page links to the pull request whose CI run passed for it. Repo: https://github.com/MAYANK25K/nexus-ai
 
 ## What is implemented (Phase 1)
 | Control | Tests | Evidence |
 |---|---|---|
-| Foundation: Postgres + pgvector in Docker (image pinned by digest), hash-locked Python dependencies | supply chain checks | Step 1 (initial commits on main) |
+| Foundation: Postgres + pgvector in Docker (image pinned by digest), hash-locked Python dependencies | supply chain checks | https://github.com/MAYANK25K/nexus-ai/pull/1 |
 | CI: tests, TRACE-01, bandit, semgrep, pip-audit, trivy, gitleaks, all actions pinned by SHA | CI workflow checks | https://github.com/MAYANK25K/nexus-ai/pull/2 |
 | Roles and forced row-level security (nexus_owner, nexus_app, nexus_auth) | RLS-01 to RLS-10 | https://github.com/MAYANK25K/nexus-ai/pull/4 |
 | Checkpoint gateway: encrypted state, UUID/code-only state, separate role | CKPT-01 to CKPT-08 | https://github.com/MAYANK25K/nexus-ai/pull/5 |
@@ -48,14 +48,16 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | MVP release: one-command demo setup and start, LangSmith tracing opt-in for the supervisor (tested against a fake endpoint), restore drill checks department documents, release checklist and SBOM | LS-01 to LS-03, OPS-02 | https://github.com/MAYANK25K/nexus-ai/pull/43 |
 | Portals for the five roles (React, served by the same server), their read routes checked by role, audit record check on the server, strict browser rules (CSP with trusted types), idle screens stop polling; settings never print their secrets | AUTHZ-01, AUTHZ-03, WEB-03, AUD-07 | https://github.com/MAYANK25K/nexus-ai/pull/44 |
 | One layout for all portals with a line that shows who has the problem now; on a phone nothing is opened (and recorded as read) before someone chooses it | WEB-02 (kept) | https://github.com/MAYANK25K/nexus-ai/pull/45 |
+| Last full read before the public release: phone codes and passwords counted apart, requests over 64 KiB refused before they are read, an edited approval always refused, executions of a given-up job closed, no false alarm from the audit check, the parser gets no secrets, every migration applied, recovery codes usable on the website; MIT licence, beginner guide | AUTH-04, MFA-04, APR-01, APR-07, AUD-02, FILE-02, TOOL-02 (more cases) | https://github.com/MAYANK25K/nexus-ai/pull/47 |
 
 ## Not implemented yet (do not rely on these)
 - Deferred by the MVP scope (docs/MVP_SCOPE.md): reranking, version conflict and staleness notes (Phase 3); ranked hypotheses, the full AI-01 to 13 set and an investigation baseline with a real model (Phase 4); the emergency approval path, which stays switched off, and the duplicate execution tabletop (Phase 5); keyboard audit and Playwright journeys (Phase 6); audit export (Phase 7); experiments, dashboards and regression gates (Phase 8); dynamic scans and an outside security review (Phase 9).
 - The portals (D-38) have no: reject reason or "request changes", inviting a person, document screens, audit export, live updates (they ask again every few seconds), guide answers for employees (waits for knowledge quality) or failure-rate chart (nothing measures it). Browser journeys were run by hand in headless Chrome; Playwright in CI and a full keyboard and screen-reader audit are still to do.
-- The default model is a rule-based fake, not AI; the operator names the service and environment. Ollama is tested only against a local stub. The service being restarted is a simulation.
+- The default model is a rule-based fake, not AI; the operator names the service and environment. With Ollama there was one small test by hand (llama3.1:8b, see WHAT_WE_LEARNED.md, lesson 16); the automatic tests use a local stub. The service being restarted is a simulation.
 - No cancel, no "request changes", no screen to resolve UNKNOWN; an unknown execution the reconciler cannot settle is only audited.
 - Search uses an offline word-hash embedder; no real embedding model is chosen. Baseline (docs/release/retrieval_baseline_2026-12-15.json): recall@1 0.72 overall, 0.17 on paraphrases.
 - Parsing runs inside the upload request (up to 20 s); no PDF parsing; the parser has a timeout but is not a real sandbox.
+- A person can cancel a reset of their own phone code only through the API. The website offers this to admins.
 - Notifications are recorded in `identity_events` but not sent; reset mail is discarded until a mail sender exists.
 - Tool limits and the circuit breaker keep their state in process memory, per process.
 - Anchors and backups are local folders (decision D-13 is open); audit key periods, revocation and the compromise drill (AUD-13) and the export verifier (AUD-11, AUD-14) are not built.
@@ -65,12 +67,14 @@ A control is "implemented" only if this page links to the pull request whose CI 
 - Real alert delivery is untested until a GitHub token and SMTP settings are supplied.
 - Required code-owner review is a repository setting, not yet turned on; with one developer it cannot be a second reviewer.
 - Backup contact person is not named (see docs/OWNERS.md).
+- Planned tests that no test is named after yet: WEB-04, NET-01, OPS-03, AUD-11, AUD-13, LIM-01, LIM-02, LEAK-01, AI-02, AI-04, AI-05, AI-07, AI-08, AI-09 (the CI-* entries are CI jobs, not test files). AUD-14 is covered only for the trust list. Some of these may be covered under another test id; none has been proven under its own.
 
 ## Known weaknesses
-- The rate limit is a fixed 5 failures per 15 minutes with no increasing delay, and a burst of parallel requests can get a few attempts past it. The client IP is the TCP peer; proxy headers are not trusted yet (Phase 9).
+- The rate limit is a fixed 5 failures per 15 minutes with no increasing delay and no check against lists of leaked passwords, and a burst of parallel requests can get a few attempts past it. The client IP is the TCP peer; proxy headers are not trusted yet (Phase 9).
 - A user who never enrolled TOTP can enroll it with only a password session; for a newly promoted user a stolen password is then enough. Decide a stronger enrollment rule before real users.
 - meteorjson 3.13.0 (via LangChain) has two open advisories of its own and maintenance ends 31 May 2027 (D-22).
 - The permission catalog is Python code, not the `permissions` table described in SECURITY_ARCHITECTURE.md.
+- Passwords use the Argon2id defaults of the argon2-cffi library. The cost was not measured on the target machine (D-11 is open).
 - Backup encryption uses RSA-OAEP + AES-GCM (pycryptodome) instead of the `age` tool proposed in the docs.
 
 ## Open items
@@ -91,3 +95,6 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 16 Dec 2026: MVP release: one-command demo setup, opt-in LangSmith tracing, restore drill, release checklist.
 - 16 Dec 2026: React portals for the five roles, after the design in design/portals (D-20, D-38).
 - 16 Dec 2026: the portals redesigned after the owner's trial: one layout for all roles and a line that shows who has the problem now (D-20).
+- 16 Dec 2026: complete guide (GUIDE.md), lessons (WHAT_WE_LEARNED.md) and a new README with screenshots.
+- 16 Dec 2026: last read before the public release: settings example, CI pins and the documents checked against the code.
+- 17 Dec 2026: five more review branches merged: sign-in, approvals and worker, audit and operations, AI steps and tools, knowledge.

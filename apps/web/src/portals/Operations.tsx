@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { call, explain } from '../api'
 import { environment, left, person, when } from '../format'
-import { useLoad, useNarrow, useNow, useOpenIncident } from '../hooks'
+import { useLoad, useNarrow, useNow, useOneAtATime, useOpenIncident } from '../hooks'
 import {
   Back, DecideModal, Decision, Facts, Fold, Handoff, History, Inbox, observed, Outcome, Sources, useFollow,
 } from '../incident'
@@ -16,6 +16,7 @@ export default function Operations() {
   const narrow = useNarrow()
   const list = useLoad<{ incidents: Incident[] }>('/incidents', 10)
   if (!list.data) return <main className="page"><Loading error={list.error} retry={list.reload} /></main>
+  // Three groups: waiting on IT, waiting on someone else or running, and finished.
   const all = [...list.data.incidents].sort(newest)
   const done = all.filter((i) => i.state === 'VERIFIED' || i.incident_status === 'CLOSED')
   const others = all.filter((i) => !done.includes(i) && (i.state === 'AWAITING_APPROVAL' || i.state === 'EXECUTING'))
@@ -73,8 +74,8 @@ function Case({ id, now, pin, back, refresh }: {
 function useAct(onDone: () => Promise<void>) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const act = async (path: string, body?: unknown) => {
-    if (busy) return
+  const once = useOneAtATime()
+  const act = (path: string, body?: unknown) => once(async () => {
     setBusy(true)
     setError('')
     try {
@@ -82,9 +83,9 @@ function useAct(onDone: () => Promise<void>) {
     } catch (e) {
       setError(explain(e))
     }
-    await onDone() // also after an error: the page must show the state the server has
+    await onDone() // also after an error, so that the page shows what the server really has
     setBusy(false)
-  }
+  })
   return { busy, error, act }
 }
 
@@ -142,7 +143,8 @@ function Next({ d, now, onDone, onDecide }: {
   if (d.state === 'AWAITING_APPROVAL' && a) return a.can_decide ? <Decision d={d} now={now} onDecide={onDecide} /> : (
     <section className="card" aria-live="polite">
       <h2>Waiting for {production ? 'a manager' : 'a colleague'}</h2>
-      <p>You have nothing to do now. They have {left(a.expires_at, now)} to answer, and nothing runs before they say yes.</p>
+      <p>You have nothing to do now. {new Date(a.expires_at).getTime() <= now ? 'The time to answer has run out'
+        : `They have ${left(a.expires_at, now)} to answer`}, and nothing runs before they say yes.</p>
     </section>
   )
   return <Outcome d={d} />

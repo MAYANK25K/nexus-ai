@@ -1,4 +1,4 @@
-"""Phase 2, step 5: audit encoding and payload rules (AUD-10). No database."""
+"""What may go into the audit record, and how it is turned into bytes for hashing. No database needed."""
 import uuid
 from datetime import datetime, timezone
 
@@ -20,7 +20,7 @@ def test_aud10_payload_accepts_ids_and_codes_only():
         {"role": "MANAGER", "count": 3, "mfa": True, "user": str(uid), "x": None}
     for bad in ({"email": "someone@example.test"}, {"note": "free text here"}, {"password": "hunter2hunter2"},
                 {"ref": "abc-DEF"}, {"amount": 1.5}, {"list": [1, 2]}, {"nested": {"a": 1}},
-                {"Bad Key": 1}, {"role": "lowercase"}, {"code": "A" * 41}):
+                {"Bad Key": 1}, {"role": "lowercase"}, {"code": "A" * 41}, {"code": "ABC\n"}):
         with pytest.raises(chain.AuditRejected):
             chain.clean_payload(bad)
 
@@ -44,7 +44,8 @@ def test_audit_keys_from_env_fail_closed(monkeypatch):
     monkeypatch.setenv("NEXUS_AUDIT_RETIRED_KEYS", "k1:" + "11" * 32)
     keys = chain.AuditKeys.from_env()
     assert keys.current_id == "k2" and set(keys.keys) == {"k1", "k2"}
-    for bad_key, retired in (("", ""), ("abc", ""), ("22" * 32, "k1:short"), ("22" * 32, "BAD ID:" + "11" * 32)):
+    for bad_key, retired in (("", ""), ("abc", ""), ("22" * 32, "k1:short"), ("22" * 32, "BAD ID:" + "11" * 32),
+                             ("22" * 32, "k2:" + "11" * 32)):  # the last one: a new key under the old id
         monkeypatch.setenv("NEXUS_AUDIT_KEY", bad_key)
         monkeypatch.setenv("NEXUS_AUDIT_RETIRED_KEYS", retired)
         with pytest.raises(RuntimeError):

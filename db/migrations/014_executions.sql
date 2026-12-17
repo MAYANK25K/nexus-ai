@@ -1,11 +1,10 @@
--- Phase 2b: executions of approved actions (APR-04, APR-09, APR-10, RLS-WORKER; decision D-27). Runs as nexus_owner.
--- One execution row per approval. It is created, together with its job (the outbox row in app.jobs), in the same
--- transaction that consumes the approval. Status moves only along:
+-- One row for each approved action that runs, or ran. The status can only move like this:
 --   QUEUED -> RUNNING | FAILED      RUNNING -> SUCCEEDED | FAILED | UNKNOWN      UNKNOWN -> SUCCEEDED | FAILED
--- SUCCEEDED and FAILED are final. UNKNOWN never goes back to QUEUED or RUNNING: an unknown outcome is reconciled
--- against the real state, never run again blindly.
+-- There is no arrow back to QUEUED or RUNNING. If we do not know whether an action happened, we look at the real
+-- service and never just try again.
 
--- An execution must belong to the same tenant as its approval: a composite key makes that a foreign key.
+-- An execution must belong to the same tenant as its approval. A foreign key can only check that pair if the pair is
+-- unique on the other side, so we add this constraint first.
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'approval_requests_id_tenant_key') THEN
@@ -17,13 +16,13 @@ CREATE TABLE IF NOT EXISTS app.executions (
     id               uuid PRIMARY KEY,
     tenant_id        uuid NOT NULL REFERENCES app.tenants (id),
     approval_id      uuid NOT NULL UNIQUE,                                   -- one execution per approval
-    job_id           uuid NOT NULL UNIQUE,                                   -- its outbox row in app.jobs
+    job_id           uuid NOT NULL UNIQUE,                                   -- its job in app.jobs
     status           text NOT NULL DEFAULT 'QUEUED'
                      CHECK (status IN ('QUEUED', 'RUNNING', 'SUCCEEDED', 'FAILED', 'UNKNOWN')),
-    attempts         int  NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 1), -- dispatched at most once
+    attempts         int  NOT NULL DEFAULT 0 CHECK (attempts BETWEEN 0 AND 1), -- started at most once
     worker_id        text CHECK (worker_id ~ '^[A-Za-z0-9_.:-]{1,64}$'),
     lease_expires_at timestamptz,
-    observed_before  bigint,                                                 -- real state marker read before dispatch
+    observed_before  bigint,                                                 -- restart counter before we acted
     outcome_code     text CHECK (outcome_code ~ '^[A-Z0-9_]{1,40}$'),
     created_at       timestamptz NOT NULL DEFAULT now(),
     started_at       timestamptz,
@@ -37,7 +36,7 @@ CREATE TABLE IF NOT EXISTS app.executions (
 CREATE INDEX IF NOT EXISTS executions_open ON app.executions (status, lease_expires_at)
     WHERE status IN ('RUNNING', 'UNKNOWN');
 
--- Guards that hold even for the owner: identity columns never change, only the transitions above, final is final.
+-- Enforces the arrows above, also for the owner of the table. The ids and the history cannot be edited either.
 CREATE OR REPLACE FUNCTION app.executions_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.approval_id <> OLD.approval_id
@@ -63,7 +62,7 @@ CREATE TRIGGER executions_guard BEFORE UPDATE ON app.executions
 ALTER TABLE app.executions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.executions FORCE ROW LEVEL SECURITY;
 
--- Runtime role (API and worker): its own tenant only. No DELETE; UPDATE only on the lifecycle columns.
+-- The API and the worker see one tenant. They cannot delete a row or point it at another approval.
 DROP POLICY IF EXISTS tenant_isolation ON app.executions;
 CREATE POLICY tenant_isolation ON app.executions TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
@@ -72,8 +71,8 @@ GRANT SELECT, INSERT ON app.executions TO nexus_app;
 GRANT UPDATE (status, attempts, worker_id, lease_expires_at, observed_before, outcome_code, started_at, finished_at,
               updated_at) ON app.executions TO nexus_app;
 
--- The claim role finds work across tenants for the reconciler: ids, tenant, status and lease only. It changes nothing;
--- every change is made as nexus_app with the tenant taken from the row.
+-- The reconciler has to find hanging executions of every tenant. It looks with this role, which sees five columns and
+-- can change nothing. The change itself is made as nexus_app, inside the tenant of that row.
 DROP POLICY IF EXISTS claim_read ON app.executions;
 CREATE POLICY claim_read ON app.executions FOR SELECT TO nexus_job_claim USING (true);
 REVOKE ALL ON app.executions FROM nexus_job_claim;
