@@ -1,6 +1,6 @@
 # PROJECT_STATUS
 
-Updated: 16 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). The React portals came after the `v1.0.0-mvp` tag (PRs #44 and #45) and are on `main`.
+Updated: 17 Dec 2026. Phase: **MVP demo release `v1.0.0-mvp`, not independently reviewed** (Phases 1, 2 and 2b done: v0.1.0, v0.2.0, v0.3.0; the MVP parts of Phases 3 to 8 are merged). The React portals came after the `v1.0.0-mvp` tag (PRs #44 and #45), and so did the last full read before the public release (PR #47).
 
 A control is "implemented" only if this page links to the pull request whose CI run passed for it. Repo: https://github.com/MAYANK25K/nexus-ai
 
@@ -48,6 +48,7 @@ A control is "implemented" only if this page links to the pull request whose CI 
 | MVP release: one-command demo setup and start, LangSmith tracing opt-in for the supervisor (tested against a fake endpoint), restore drill checks department documents, release checklist and SBOM | LS-01 to LS-03, OPS-02 | https://github.com/MAYANK25K/nexus-ai/pull/43 |
 | Portals for the five roles (React, served by the same server), their read routes checked by role, audit record check on the server, strict browser rules (CSP with trusted types), idle screens stop polling; settings never print their secrets | AUTHZ-01, AUTHZ-03, WEB-03, AUD-07 | https://github.com/MAYANK25K/nexus-ai/pull/44 |
 | One layout for all portals with a line that shows who has the problem now; on a phone nothing is opened (and recorded as read) before someone chooses it | WEB-02 (kept) | https://github.com/MAYANK25K/nexus-ai/pull/45 |
+| Last full read before the public release: phone codes and passwords counted apart, requests over 64 KiB refused before they are read, an edited approval always refused, executions of a given-up job closed, no false alarm from the audit check, the parser gets no secrets, every migration applied, recovery codes usable on the website; MIT licence, beginner guide | AUTH-04, MFA-04, APR-01, APR-07, AUD-02, FILE-02, TOOL-02 (more cases) | https://github.com/MAYANK25K/nexus-ai/pull/47 |
 
 ## Not implemented yet (do not rely on these)
 - Deferred by the MVP scope (docs/MVP_SCOPE.md): reranking, version conflict and staleness notes (Phase 3); ranked hypotheses, the full AI-01 to 13 set and an investigation baseline with a real model (Phase 4); the emergency approval path, which stays switched off, and the duplicate execution tabletop (Phase 5); keyboard audit and Playwright journeys (Phase 6); audit export (Phase 7); experiments, dashboards and regression gates (Phase 8); dynamic scans and an outside security review (Phase 9).
@@ -96,3 +97,4 @@ After the MVP, about one pull request each: knowledge quality, agents with a rea
 - 16 Dec 2026: the portals redesigned after the owner's trial: one layout for all roles and a line that shows who has the problem now (D-20).
 - 16 Dec 2026: complete guide (GUIDE.md), lessons (WHAT_WE_LEARNED.md) and a new README with screenshots.
 - 16 Dec 2026: last read before the public release: settings example, CI pins and the documents checked against the code.
+- 17 Dec 2026: five more review branches merged: sign-in, approvals and worker, audit and operations, AI steps and tools, knowledge.

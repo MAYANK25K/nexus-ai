@@ -370,8 +370,9 @@ code refused its answer ([the numbers](WHAT_WE_LEARNED.md#16-a-real-ai-does-fall
 `llama3.2`, also worked, but it misread more reports.
 
 For a better search, Ollama can also compare texts by their meaning: run `ollama pull nomic-embed-text` and add
-`NEXUS_EMBED_MODEL=nomic-embed-text` to `.env` **before** the first setup. A document is only found by meaning if it was
-stored with the same model. Word search always works.
+`NEXUS_EMBED_MODEL=nomic-embed-text` to `.env`. Then run `python tools/demo.py setup` again and restart the website, so that
+the demo's instructions are stored for this model. Search finds only documents that were stored with the same model, so
+documents you uploaded yourself have to be uploaded and approved again.
 
 ### Watching the AI steps
 

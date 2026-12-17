@@ -271,7 +271,13 @@ If you are new to one of these topics, this is a good place to look:
 test with one small model, so it says little about AI in general. But it shows why the checks around the AI are not
 optional. If we had trusted its answers, we would have restarted a healthy service.
 
-**Use it.** Test your controls with a model that really makes mistakes, not only with one that behaves.
+The same test also showed a mistake of our own. The instruction for the first step named two possible next steps,
+although only one is allowed. So the model sometimes chose the wrong one for an ordinary report. We named only the allowed
+step, and asked again with 20 ordinary reports, three times each: 48 of 60 right answers became 60 of 60. The trick still
+works on the model, and the code still refuses it.
+
+**Use it.** Test your controls with a model that really makes mistakes, not only with one that behaves. And when you change
+an instruction, ask the same questions before and after, and count.
 
 ## The one sentence to remember
 
