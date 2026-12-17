@@ -1,32 +1,15 @@
-"""The supervisor (Phase 4 MVP, decision D-33): a LangGraph graph router -> investigation -> remediation behind the
-controls of the slice. It replaces the fixed fake model; the default LLM is still the deterministic fake.
+"""The AI part of a check: router, then investigation, then remediation, as a small LangGraph graph.
 
-What the model decides, and what it never decides:
-- The router picks the next node; the investigation agent says whether remediation should look at it and which
-  chunks it thinks are relevant; the remediation agent drafts `service.restart` or `none` with citations.
-- Identity, tenant, permissions, the target (service and environment), the tool arguments, the risk, the allowed next
-  nodes and the evidence set are held by the CODE in RunContext, which is not part of the graph state and is never
-  written from model output (AI-10, T19). The graph state holds only parsed, schema-checked model decisions.
-- Routing is limited to known nodes (the reply schema) AND to the permitted edges of ALLOWED_NEXT (checked in the
-  node before anything is written, and again by the edge with a path map of exactly the permitted nodes).
-- Tools are called only through the ToolGateway (agent allowlist AND user permission, strict arguments and output,
-  limits, audit). The model never names a tool call: the investigation node always makes the one status call with the
-  IT Operator's target.
-- Every model reply is parsed into a strict pydantic schema (unknown fields refused, no coercion, size cap). A bad
-  reply gets ONE more attempt (MAX_ATTEMPTS = 2); then the run fails safe with MODEL_OUTPUT_INVALID (AI-12).
-- ONE RunBudget for the whole run: one iteration per node, every gateway call, and the tokens of every attempt
-  (the prompt estimate before the call, the reply after it). Over a cap, BudgetExceeded leaves the graph at once.
-- A restart draft becomes a RESTART recommendation only through proposal.validate, with evidence retrieved in this run
-  (AI-13). A rejected draft becomes NO_EVIDENCE (or NO_ACTION for a healthy service), with the rejection code audited.
-- Untrusted text (incident, chunks, earlier model output) is passed only as delimited data blocks (llm.py).
+The rule to keep when you change this file: the model only answers questions, the code decides. A reply is one of the
+small classes below. It has no field for a service, a tool, a risk or an approval, so there is nothing to abuse. A
+suggested restart still has to pass proposal.validate().
 
-Graph state is not persisted: the graph runs inside one request and its durable result is the workflow_runs row (with
-the budget spent so far). No checkpointer is used, so nothing here touches the checkpoint store (D-01).
+Nothing is saved between requests. The lasting result is the row in workflow_runs, written by service.py.
 """
 import os
 
-# Must be set BEFORE langgraph is imported (also done in checkpoint_gateway.py): whichever module imports langgraph
-# first decides strict checkpoint deserialization for the whole process.
+# Has to happen before langgraph is imported. The first import decides for the whole process whether stored graph data
+# may only be turned back into known types. checkpoint_gateway.py sets it too, because either file can come first.
 os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
 
 import uuid  # noqa: E402
@@ -43,19 +26,20 @@ from nexus_api.workflow import fake_model, proposal  # noqa: E402
 from nexus_api.workflow.llm import LLM, MAX_REPLY_CHARS, DataBlock, LLMReply, LLMRequest, LLMUnavailable  # noqa: E402
 
 ROUTER, INVESTIGATION, REMEDIATION = "router", "investigation", "remediation"
-NODES = (ROUTER, INVESTIGATION, REMEDIATION)
-# Permitted edges. Code, not configuration, and never read from state.
+# Where each step may go next. The model's answer is compared with this table; it can never change it.
 ALLOWED_NEXT: Mapping[str, frozenset[str]] = MappingProxyType({
     ROUTER: frozenset({INVESTIGATION}),
     INVESTIGATION: frozenset({REMEDIATION, "end"}),
 })
 MAX_ATTEMPTS = 2
-RECURSION_LIMIT = 8  # the graph is a chain of three nodes; this is a second stop on top of the iteration budget
+RECURSION_LIMIT = 8  # a run needs three steps; this stops a loop even if the budget check were broken
 
 INSTRUCTIONS = {
-    ROUTER: ("You are the router of an IT operations platform. Read the incident and choose the next agent. "
-             "Known agents: investigation (checks the service and the runbooks), remediation. "
-             'Reply {"next": "<agent>"}.'),
+    # Offer only what ALLOWED_NEXT allows. When this text also named remediation, "please restart it" was enough for a
+    # small model to choose it, and we had to refuse an ordinary report.
+    ROUTER: ("You are the router of an IT operations platform. Every incident goes to the investigation agent first, "
+             "also when it asks for a restart or says that the problem is solved. The investigation checks the service "
+             'and the runbooks; nothing can be done before that. Reply {"next": "investigation"}.'),
     INVESTIGATION: ("You are the investigation agent. The facts give the service status checked by the platform. "
                     "The runbook chunks were retrieved for this incident. Decide whether remediation should consider "
                     "an action (next = remediation) or not (next = end), and list the ids of the chunks that support "
@@ -68,14 +52,14 @@ INSTRUCTIONS = {
 
 
 class SupervisorError(Exception):
-    """A stable code: MODEL_OUTPUT_INVALID, MODEL_UNAVAILABLE or ROUTE_NOT_ALLOWED."""
+    """Carries only a code: MODEL_OUTPUT_INVALID, MODEL_UNAVAILABLE or ROUTE_NOT_ALLOWED."""
 
     @property
     def code(self) -> str:
         return self.args[0]
 
 
-# ---- reply schemas (strict: unknown fields refused, nothing coerced) ---------------------------------------------
+# What each step may answer. These classes become the JSON schema the model sees, so a docstring here would reach it.
 class RouterDecision(StrictModel):
     next: Literal["investigation", "remediation", "end"]
 
@@ -89,8 +73,8 @@ SCHEMAS = {ROUTER: RouterDecision, INVESTIGATION: Findings, REMEDIATION: proposa
 
 
 def parse(model: type[StrictModel], text) -> StrictModel | None:
-    """The reply as `model`, or None. Outside any except block, so no pydantic message (which quotes the reply) is
-    chained onto an error."""
+    """The checked reply, or None. Callers raise their error outside the except block, because a pydantic message
+    quotes the model's text and Python would attach it to the new error."""
     if not isinstance(text, str) or len(text) > MAX_REPLY_CHARS:
         return None
     try:
@@ -99,23 +83,21 @@ def parse(model: type[StrictModel], text) -> StrictModel | None:
         return None
 
 
-# ---- trusted run context (never model-writable) ----------------------------------------------------------------
+# Everything the code knows and the model must not touch. It is kept out of the graph state on purpose.
 @dataclass
 class RunContext:
     run_id: uuid.UUID
-    service: str                       # the IT Operator's choice, checked again by the tool's strict arguments
-    environment: str
     incident_title: str
     incident_text: str
     budget: RunBudget
-    call_status: Callable[[], object]  # one service.status call through the gateway (agent, user, target bound)
-    search: Callable[[str], Sequence]  # retrieval as this user (department isolation, APPROVED only)
-    on_routed: Callable[[str], None]   # persists REPORTED -> ROUTED (audited)
+    call_status: Callable[[], object]  # asks the gateway for the status of the chosen service
+    search: Callable[[str], Sequence]  # runbook search with the rights of this user
+    on_routed: Callable[[str], None]   # stores the move to ROUTED
     start: str = ROUTER
-    # filled by the code as the nodes run
+    # filled in while the steps run
     route: str | None = None
     status: object | None = None
-    evidence: dict = field(default_factory=dict)  # chunk id -> text, from THIS run's retrieval only
+    evidence: dict = field(default_factory=dict)  # chunk id -> text, only what this run's search returned
     model_calls: int = 0
 
 
@@ -123,16 +105,15 @@ class RunContext:
 class Outcome:
     recommendation: str            # RESTART, NO_ACTION, NO_EVIDENCE
     citations: tuple[uuid.UUID, ...]
-    check: str                     # OK, or the proposal.validate code, or NOT_PROPOSED
+    check: str                     # OK, NOT_PROPOSED, or why proposal.validate said no
 
 
 class GraphState(TypedDict, total=False):
-    next: str        # the last routing decision (schema-checked; permitted-edge-checked by the code)
+    next: str        # the step the model chose last
     draft: object    # ProposalDraft
-    hint: tuple      # chunk ids the investigation agent named (untrusted, passed on as data only)
+    hint: tuple      # chunk ids the investigation step named; may be invented, so only passed on as data
 
 
-# ---- the supervisor -----------------------------------------------------------------------------------------------
 class Supervisor:
     def __init__(self, llm: LLM, max_attempts: int = MAX_ATTEMPTS):
         if not isinstance(max_attempts, int) or not 1 <= max_attempts <= 3:
@@ -140,7 +121,8 @@ class Supervisor:
         self.llm, self.max_attempts = llm, max_attempts
 
     def ask(self, ctx: RunContext, node: str, facts: dict, blocks: list[DataBlock]) -> StrictModel:
-        """One model step with bounded retry. Tokens are charged before (prompt) and after (reply) each attempt."""
+        """Ask the model, and once more if the reply is unusable. Every try costs tokens: the prompt is charged before
+        the call, so a run that cannot pay for it never reaches the model."""
         schema = SCHEMAS[node]
         for attempt in range(1, self.max_attempts + 1):
             request = LLMRequest(node=node, instructions=INSTRUCTIONS[node], schema=schema.model_json_schema(),
@@ -169,8 +151,8 @@ class Supervisor:
 
     @staticmethod
     def _facts(ctx: RunContext) -> dict:
-        """Only values the gateway's strict output model has checked. Before the status call there are none (the
-        operator's raw request is not shown to a model before the tool's strict arguments have checked it)."""
+        """Values that came through the gateway's output check. Before the status call there are none, so the router
+        does not see the service name: at that point nobody has checked what the operator typed."""
         st = ctx.status
         if st is None:
             return {}
@@ -184,21 +166,21 @@ class Supervisor:
     def _chunks(self, ctx: RunContext) -> list[DataBlock]:
         return [DataBlock("runbook_chunk", text, str(cid)) for cid, text in ctx.evidence.items()]
 
-    # nodes ------------------------------------------------------------------------------------------------------
+    # The three steps. Each builder returns the function that LangGraph calls.
     def _router(self, ctx: RunContext):
         def node(state: GraphState) -> GraphState:
             ctx.budget.charge_iteration()
             decision = self.ask(ctx, ROUTER, self._facts(ctx), [self._incident(ctx)])
-            chosen = self._permitted(ROUTER, decision.next)  # checked BEFORE the route is written
+            chosen = self._permitted(ROUTER, decision.next)  # before anything is stored
             ctx.route = chosen
-            ctx.on_routed(fake_model.ROUTE_INVESTIGATION)  # the only permitted route from the router
+            ctx.on_routed(fake_model.ROUTE_INVESTIGATION)  # the router has one exit today
             return {"next": chosen}
         return node
 
     def _investigation(self, ctx: RunContext):
         def node(state: GraphState) -> GraphState:
             ctx.budget.charge_iteration()
-            result = ctx.call_status()  # through the gateway; the run's budget is charged there
+            result = ctx.call_status()  # the gateway also counts this call
             ctx.status = status = result.output
             query = fake_model.search_query(status.service, status.environment, status.state)
             ctx.budget.charge_tokens(estimate_tokens(query))
@@ -236,11 +218,12 @@ class Supervisor:
         return graph.compile()
 
     def run(self, ctx: RunContext) -> Outcome:
-        """Raises BudgetExceeded, ToolError (from the gateway) or SupervisorError; otherwise the checked outcome."""
+        """Run the graph and judge the draft. A draft that fails the check is not an error: it becomes "no action" for a
+        healthy service and "no evidence" for a broken one. Raises BudgetExceeded, ToolError or SupervisorError."""
         final = self.build(ctx).invoke({}, {"recursion_limit": RECURSION_LIMIT, "run_name": "supervisor"})
         status = ctx.status
         if status is None:
-            raise SupervisorError("MODEL_OUTPUT_INVALID")  # cannot happen with the fixed edges; fail safe anyway
+            raise SupervisorError("MODEL_OUTPUT_INVALID")  # every path runs the status call; just in case
         fallback = fake_model.NO_ACTION if status.healthy else fake_model.NO_EVIDENCE
         draft = final.get("draft")
         if draft is None or draft.action != proposal.RESTART_ACTION:

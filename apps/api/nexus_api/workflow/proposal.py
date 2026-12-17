@@ -1,15 +1,8 @@
-"""What the remediation agent may propose, and the evidence check every proposal must pass (AI-13, T14).
+"""The check between "the model suggests a restart" and "NEXUS recommends a restart".
 
-The model's reply is parsed into ProposalDraft, a strict schema: the action is `service.restart` or `none`, and the
-citations are chunk ids. There is no field for a service, an environment, a risk, a user or an approval, so a model
-cannot name any of them (unknown fields are refused). The target is always the one the IT Operator chose.
-
-validate() is the gate between a draft and a RESTART recommendation. It rejects, with a stable code:
-- SERVICE_HEALTHY: the status tool (through the gateway) said the service is healthy;
-- NO_EVIDENCE: no citation at all;
-- EVIDENCE_NOT_IN_RUN: a cited chunk was not retrieved in THIS run (by this user, under department isolation);
-- EVIDENCE_NOT_SUPPORTING: no cited chunk names service.restart and the service.
-`evidence` is filled by the code from the retriever's hits of this run, never from model output.
+A model can invent a source or suggest a restart for a healthy service. So a restart only counts when the service is
+really unhealthy, every cited runbook piece was found in this same run, and one of them is about restarting this
+service. `evidence` must come from the search, never from a model reply.
 """
 import uuid
 from typing import Literal, Mapping
@@ -21,7 +14,6 @@ from nexus_api.workflow import fake_model
 
 RESTART_ACTION = "service.restart"
 OK = "OK"
-REJECT_CODES = frozenset({"SERVICE_HEALTHY", "NO_EVIDENCE", "EVIDENCE_NOT_IN_RUN", "EVIDENCE_NOT_SUPPORTING"})
 
 
 class ProposalDraft(StrictModel):
@@ -37,7 +29,7 @@ class ProposalRejected(Exception):
 
 def validate(draft: ProposalDraft, evidence: Mapping[uuid.UUID, str], service: str,
              healthy: bool) -> tuple[uuid.UUID, ...]:
-    """The citations of an accepted restart proposal, in order and without repeats. Raises ProposalRejected."""
+    """The cited chunks of an accepted restart, without repeats. Raises ProposalRejected with the reason as a code."""
     if not isinstance(draft, ProposalDraft) or draft.action != RESTART_ACTION:
         raise ProposalRejected("NO_PROPOSAL")
     if healthy:

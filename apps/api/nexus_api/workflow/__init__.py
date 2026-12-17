@@ -1,1 +1,1 @@
-"""The Phase 2b benchmark workflow: incident, routing, investigation, approval, execution, verification (D-29)."""
+"""The life of an incident: report, check, ask for approval, run, verify."""

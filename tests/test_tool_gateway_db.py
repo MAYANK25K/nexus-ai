@@ -1,7 +1,6 @@
-"""Phase 2b: tool gateway TOOL-01 and TOOL-03 against a real PostgreSQL: tool_calls rows, audit events in the tenant's
-chain, codes only, and row security between tenants.
+"""The tool gateway with a real database: rows, audit events, and tenants that cannot see each other.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Needs a real PostgreSQL. Without one the tests are skipped, unless REQUIRE_DB=1 is set as in CI.
 """
 import os
 import uuid
@@ -103,7 +102,7 @@ def verify_chain(keys, chain_id):
 
 
 def tenant_text(tenant_id):
-    """Everything stored for this tenant's tool calls and audit chain, as text."""
+    """All that the database keeps about the calls of this tenant, as one text."""
     with connect_admin() as a:
         calls = a.execute("SELECT coalesce(string_agg(row_to_json(t)::text, ''), '') FROM app.tool_calls t "
                           "WHERE tenant_id = %s", (tenant_id,)).fetchone()[0]
@@ -112,7 +111,7 @@ def tenant_text(tenant_id):
     return calls + events
 
 
-# ---- allowed calls are recorded and audited ------------------------------------------------------------------------
+# Allowed calls are recorded
 def test_read_call_writes_row_and_audit_event(svc, gw, keys, tenant):
     info = member(svc, tenant, "IT_OPERATOR")
     corr = uuid.uuid4()
@@ -139,13 +138,13 @@ def test_action_call_is_proposed_not_executed_and_audited(svc, gw, keys, tenant,
     assert verify_chain(keys, tenant) == []
 
 
-# ---- TOOL-03 -------------------------------------------------------------------------------------------------------
+# Who may use which tool
 @pytest.mark.parametrize("role,agent,tool,code", [
-    ("IT_OPERATOR", "investigation", "service.restart", "TOOL_NOT_ALLOWED"),  # not on the agent's allowlist
-    ("IT_OPERATOR", "ghost_agent", "service.status", "TOOL_NOT_ALLOWED"),     # unknown agent
-    ("EMPLOYEE", "investigation", "service.status", "FORBIDDEN"),             # user lacks the permission
+    ("IT_OPERATOR", "investigation", "service.restart", "TOOL_NOT_ALLOWED"),  # not for this agent
+    ("IT_OPERATOR", "ghost_agent", "service.status", "TOOL_NOT_ALLOWED"),  # no such agent
+    ("EMPLOYEE", "investigation", "service.status", "FORBIDDEN"),  # not for this person
     ("MANAGER", "remediation", "service.restart", "FORBIDDEN"),
-    ("IT_OPERATOR", "remediation", "db.query", "TOOL_UNKNOWN"),               # no such tool exists
+    ("IT_OPERATOR", "remediation", "db.query", "TOOL_UNKNOWN"),  # no such tool
 ])
 def test_denied_call_is_audited_in_the_tenant_chain(svc, gw, keys, tenant, server, role, agent, tool, code):
     info = member(svc, tenant, role)
@@ -161,7 +160,7 @@ def test_denied_call_is_audited_in_the_tenant_chain(svc, gw, keys, tenant, serve
     assert verify_chain(keys, tenant) == []
 
 
-# ---- TOOL-01 -------------------------------------------------------------------------------------------------------
+# Strict arguments and output
 @pytest.mark.parametrize("args", [
     {"service": "payments-api", "environment": "PRODUCTION", "note": CANARY},
     {"service": CANARY, "environment": "PRODUCTION"},
@@ -203,7 +202,7 @@ def test_invalid_output_rejected_and_never_stored(svc, keys, tenant):
     assert CANARY not in tenant_text(tenant)
 
 
-# ---- row security --------------------------------------------------------------------------------------------------
+# Tenants do not see each other
 def test_tool_calls_are_invisible_across_tenants(svc, gw, tenant):
     other = svc.create_tenant(f"tools-{uuid.uuid4().hex[:8]}")
     a, b = member(svc, tenant, "IT_OPERATOR"), member(svc, other, "IT_OPERATOR")
@@ -212,7 +211,7 @@ def test_tool_calls_are_invisible_across_tenants(svc, gw, tenant):
     sql = "SELECT id FROM tool_calls WHERE id = ANY(%s)"
     assert app_rows(tenant, sql, [id_a, id_b]) == [(id_a,)]
     assert app_rows(other, sql, [id_a, id_b]) == [(id_b,)]
-    assert app_rows(None, sql, [id_a, id_b]) == []  # no tenant set: nothing
+    assert app_rows(None, sql, [id_a, id_b]) == []  # without a tenant you see nothing
     assert app_rows(other, "SELECT count(*) FROM tool_calls WHERE tenant_id = %s", tenant) == [(0,)]
 
 
@@ -221,8 +220,8 @@ def test_runtime_role_cannot_write_into_another_tenant_or_change_rows(svc, gw, t
     info = member(svc, tenant, "IT_OPERATOR")
     call_id = gw.call(info, "investigation", "service.status", GOOD).tool_call_id
     forged = uuid.uuid4()
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # WITH CHECK: row for tenant A while set to B
-        with app_conn() as c, c.transaction():  # no RETURNING, so only the WITH CHECK clause decides
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # a row for tenant A while working as B
+        with app_conn() as c, c.transaction():  # no RETURNING, so only the write rule can say no
             c.execute("SELECT set_config('app.tenant_id', %s, true)", (str(other),))
             c.execute("INSERT INTO tool_calls (id, tenant_id, actor_id, session_id, outcome, audit_seq) "
                       "VALUES (%s, %s, %s, %s, 'OK', 1)", (forged, tenant, info.user_id, info.session_id))

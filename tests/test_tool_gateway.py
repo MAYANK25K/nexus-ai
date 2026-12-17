@@ -1,6 +1,5 @@
-"""Phase 2b: tool gateway TOOL-01 and TOOL-03 at the unit level (no database: an in-memory recorder).
-
-The database tests (tests/test_tool_gateway_db.py) prove the same records land in tool_calls and the audit chain.
+"""The tool gateway without a database: the records go into a list. test_tool_gateway_db.py checks that the same records
+really arrive in the tables.
 """
 import uuid
 from datetime import datetime, timezone
@@ -64,7 +63,7 @@ def no_canary(*things):
         assert CANARY not in repr(thing) and CANARY not in str(thing)
 
 
-# ---- happy paths ---------------------------------------------------------------------------------------------------
+# Calls that work
 def test_read_tool_runs_and_is_recorded(gw, rec):
     info = session()
     res = gw.call(info, "investigation", "service.status", GOOD)
@@ -113,7 +112,7 @@ def test_unknown_restart_target_is_rejected(gw, rec):
     assert rec.records[-1].outcome == "REJECTED"
 
 
-# ---- TOOL-03: allowlist and permission -----------------------------------------------------------------------------
+# Who may use which tool
 @pytest.mark.parametrize("agent", ["investigation", "router", "nobody", "REMEDIATION", "", None, 5])
 def test_tool_outside_agent_allowlist_is_denied_and_recorded(gw, rec, server, agent):
     refused(gw, "TOOL_NOT_ALLOWED", session(), agent, "service.restart", GOOD)
@@ -165,14 +164,14 @@ def test_forged_session_object_is_refused(gw, rec):
     assert rec.records == []
 
 
-# ---- TOOL-01: strict arguments and output --------------------------------------------------------------------------
+# Strict arguments and output
 BAD_ARGS = [
-    {"service": "payments-api", "environment": "PRODUCTION", "extra": CANARY},  # extra field
-    {"service": CANARY, "environment": "PRODUCTION"},                            # pattern
-    {"service": "a" * 41, "environment": "PRODUCTION"},                          # too long
-    {"service": "payments-api", "environment": "prod"},                          # not in the enum
-    {"service": "payments-api"},                                                  # missing field
-    {"service": 7, "environment": "PRODUCTION"},                                  # wrong type, no coercion
+    {"service": "payments-api", "environment": "PRODUCTION", "extra": CANARY},  # a field too much
+    {"service": CANARY, "environment": "PRODUCTION"},  # not a service name
+    {"service": "a" * 41, "environment": "PRODUCTION"},  # too long
+    {"service": "payments-api", "environment": "prod"},  # no such environment
+    {"service": "payments-api"},  # a field is missing
+    {"service": 7, "environment": "PRODUCTION"},  # a number, and we do not turn it into text
     {"service": "payments-api; rm -rf /", "environment": "PRODUCTION"},
     [CANARY],
     CANARY,
@@ -185,7 +184,7 @@ BAD_ARGS = [
 def test_invalid_arguments_are_rejected_without_their_values(gw, rec, server, agent, tool, args):
     err = refused(gw, "TOOL_ARGS_INVALID", session(), agent, tool, args)
     assert err.args == ("TOOL_ARGS_INVALID",)
-    assert err.__cause__ is None and err.__context__ is None  # no pydantic error (which quotes the input) attached
+    assert err.__cause__ is None and err.__context__ is None  # pydantic's message quotes the input
     [r] = rec.records
     assert (r.outcome, r.code) == ("REJECTED", "TOOL_ARGS_INVALID")
     no_canary(err, r)
@@ -219,8 +218,8 @@ BAD_OUTPUT = [
     {"state": "OK", "count": "1"},
     {"state": "OK", "count": True},
     {"state": "OK"},
-    Out.model_construct(state=CANARY, count=1),   # skips validation; the gateway must re-check
-    Num(n=1),                                     # the wrong model
+    Out.model_construct(state=CANARY, count=1),  # built without any check
+    Num(n=1),  # another model
     {"state": "OK", "count": 1, "pad": "x" * 10000},
     [CANARY],
     CANARY,
@@ -242,11 +241,11 @@ def test_valid_tool_output_passes(rec):
     res = bad_tool_gateway(rec, {"state": "OK", "count": 3}).call(session(), "tester", "test.bad", {"n": 1})
     assert res.output == Out(state="OK", count=3)
     res = bad_tool_gateway(rec, Out(state="OK", count=4)).call(session(), "tester", "test.bad", {"n": 1})
-    assert res.output == Out(state="OK", count=4)  # a valid model instance is accepted after the re-check
+    assert res.output == Out(state="OK", count=4)  # a good one still passes
 
 
 def test_models_are_strict_on_their_own():
-    """The gateway also validates with strict=True; the models must be strict even when used elsewhere."""
+    """The gateway asks for strict checking itself. The models have to be strict also when somebody else uses them."""
     for bad in ({"n": "1"}, {"n": 1.0}, {"n": True}, {"n": 1, "x": 1}):
         with pytest.raises(ValidationError):
             Num.model_validate(bad)
@@ -259,7 +258,7 @@ class Many(StrictModel):
 
 
 def test_output_over_the_size_limit_is_rejected_even_if_the_schema_allows_it(rec):
-    big = {"items": ["x" * 90] * 150}  # valid for the model, about 14 KB
+    big = {"items": ["x" * 90] * 150}  # fine for the model, but about 14 KB
     Many.model_validate(big)
     t = Tool(name="test.big", version=1, description="d", kind=ToolKind.READ, permission="incident.investigate",
              args_model=Num, output_model=Many, handler=lambda a, c: big if a.n else {"items": ["x"] * 3})
@@ -286,7 +285,7 @@ def test_audit_payload_holds_codes_only(rec, case):
         pass
     [r] = rec.records
     payload = r.audit_payload()
-    assert chain.clean_payload(payload) == payload  # the audit chain accepts it: codes, ints, bools, null only
+    assert chain.clean_payload(payload) == payload  # the audit log takes it, so there is no free text in it
     assert set(payload) == {"agent", "tool", "kind", "outcome", "reason", "risk"}
     no_canary(payload)
 
@@ -300,4 +299,4 @@ def test_simulated_server_is_labelled_and_deterministic():
     assert simulated_mcp.target_id("payments-api", "PRODUCTION") != simulated_mcp.target_id("payments-api", "NONPROD")
     assert a.restart("payments-api", "PRODUCTION")["accepted"] is True
     assert a.status("payments-api", "PRODUCTION")["state"] == "RUNNING"
-    assert b.status("payments-api", "PRODUCTION")["state"] == "DEGRADED"  # instances share nothing
+    assert b.status("payments-api", "PRODUCTION")["state"] == "DEGRADED"  # the two know nothing of each other

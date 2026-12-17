@@ -1,8 +1,7 @@
-"""Tracing for the running application (decision D-37). Opt-in and off by default.
+"""Switches tracing on for the running application, or leaves it off, which is the default.
 
-One setting for the whole process: NEXUS_LANGSMITH_POLICY = off (default) | metadata_only | redacted_content. It only
-takes effect where the gate already allows tracing (NEXUS_ENV=staging or ci, a key and a sampling rate above 0), and
-those environments hold synthetic data only (D-07). A per-tenant setting is needed before real customer data.
+NEXUS_LANGSMITH_POLICY (off, metadata_only or redacted_content) counts for all tenants of this process. Before real
+customer data is traced, each tenant needs its own choice.
 """
 import logging
 import os
@@ -26,7 +25,6 @@ class Tracer:
         self.client = build_client(settings, policy) if usable else None
 
     def run(self, tenant_id, agent: str):
-        """Trace the block if the gate says yes; otherwise tracing is forced OFF for it."""
         return trace_run(self.client, self.settings, self.policy, tenant_id=tenant_id, agent=agent)
 
 
@@ -34,7 +32,7 @@ def tracer_from_env() -> Tracer:
     try:
         policy = TenantPolicy(os.environ.get("NEXUS_LANGSMITH_POLICY", "off") or "off")
         settings = LangSmithSettings.from_env()
-    except ValueError:  # a typo must never turn tracing on, or stop the application
+    except ValueError:  # a typo must not switch tracing on, and must not stop the program either
         log.warning("tracing stays off: a LangSmith setting is not valid")
         return Tracer(LangSmithSettings(), TenantPolicy.OFF)
     return Tracer(settings, policy)

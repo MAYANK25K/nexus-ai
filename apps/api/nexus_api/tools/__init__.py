@@ -1,1 +1,1 @@
-"""Tool registry and gateway (Phase 2b; TOOL-01, TOOL-03). Every agent tool call goes through ToolGateway.call."""
+"""What the assistant may do, and the gateway that checks every call."""

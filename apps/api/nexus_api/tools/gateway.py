@@ -1,22 +1,8 @@
-"""The tool gateway (TOOL-01, TOOL-03). The only way an agent calls a tool.
+"""The one door between the assistant and the tools. No agent calls a tool in any other way.
 
-Order of checks for every call: registered tool; agent allowlist; user permission (and MFA where the permission needs
-it); strict argument schema; then a READ tool runs and its output must pass the strict output schema and a size limit,
-while an ACTION tool is NEVER run: it becomes an ActionProposal for the approval step.
-
-Every call, allowed or not, writes one tool_calls row and one audit event in the tenant's chain, in one transaction:
-TOOL_CALLED (outcome OK or PROPOSED), TOOL_DENIED (TOOL_UNKNOWN, TOOL_NOT_ALLOWED, FORBIDDEN, MFA_REQUIRED, and, refused before anything runs,
-TOOL_RATE_LIMITED, TOOL_CIRCUIT_OPEN, BUDGET_TOOL_CALLS) or TOOL_REJECTED (TOOL_ARGS_INVALID, TOOL_OUTPUT_INVALID,
-TOOL_FAILED, TOOL_TIMEOUT, TARGET_UNKNOWN). Only ids and codes are recorded: never argument values, tool output or
-validation messages, which may carry attacker text or secrets.
-No transaction is open while a tool runs.
-
-Limits (TOOL-02, settings per tool in registry.ToolLimits, logic in limits.py; state is per process, per tenant and
-tool): a rate limit per tenant and tool (both kinds), then for READ tools a circuit breaker (opens after N consecutive
-failures, timeouts or invalid outputs, rejects fast, one half-open probe after a cool-down) and a handler deadline.
-Every breaker state change is its own audit event (BREAKER_OPENED, BREAKER_HALF_OPEN, BREAKER_CLOSED).
-Budget (TOOL-04): when the caller passes its RunBudget, every call (also refused ones) is charged first and the call is
-refused with BUDGET_TOOL_CALLS once the cap is passed.
+The gateway decides with its own lists and the user's role, never with what a model says. A tool that only reads is run
+here. A tool that changes something is never run here: the call comes back as an ActionProposal, and a person has to
+approve it. Every call leaves one tool_calls row and one audit event, also when it was refused.
 """
 import json
 import os
@@ -36,13 +22,13 @@ from nexus_api.tools.budget import BudgetExceeded, RunBudget
 from nexus_api.tools.registry import (AGENT_ALLOWLISTS, AGENT_NAME, MAX_OUTPUT_BYTES, Environment, Plan, Risk,
                                       StrictModel, Tool, ToolContext, ToolKind, ToolRegistry, agent_code)
 
-# Outcomes stored in tool_calls.outcome
+# What ends up in tool_calls.outcome
 OK, PROPOSED, DENIED, REJECTED = "OK", "PROPOSED", "DENIED", "REJECTED"
 AUDIT_ACTION = {OK: "TOOL_CALLED", PROPOSED: "TOOL_CALLED", DENIED: "TOOL_DENIED", REJECTED: "TOOL_REJECTED"}
 
 
 class ToolError(Exception):
-    """Carries a stable code only (for example TOOL_ARGS_INVALID). Never an argument value or a validation message."""
+    """Carries only a code like TOOL_ARGS_INVALID, never the bad value: that could be an attacker's text or a secret."""
 
     @property
     def code(self) -> str:
@@ -58,11 +44,11 @@ class ToolResult:
 
 @dataclass(frozen=True)
 class ActionProposal:
-    """An ACTION tool call that has NOT been executed. Approvals bind it into a hash and execute it later."""
+    """A restart that somebody asked for. Nothing has run yet; a person has to approve it first."""
     tenant_id: uuid.UUID
     tool: str
     tool_version: int
-    args: dict  # canonical: validated by the strict model, then dumped to JSON types
+    args: dict  # already checked, as plain JSON values
     environment: Environment
     risk: Risk
     target_id: uuid.UUID
@@ -75,17 +61,17 @@ class ActionProposal:
 
 @dataclass(frozen=True)
 class CallRecord:
-    """What is written for one call. Fields are codes and ids only, by construction."""
+    """What we keep about one call. Ids and codes, never the arguments or the answer of the tool."""
     id: uuid.UUID
     tenant_id: uuid.UUID
     actor_id: uuid.UUID
     session_id: uuid.UUID
     correlation_id: uuid.UUID | None
-    agent: str | None   # agent code, None if the agent is unknown
-    tool: str | None    # tool code, None if the tool is unknown
+    agent: str | None   # None if nobody knows this agent; its name could be any text
+    tool: str | None    # None if there is no such tool, same reason
     kind: str | None
-    outcome: str        # OK, PROPOSED, DENIED, REJECTED
-    code: str | None    # reason for DENIED / REJECTED
+    outcome: str
+    code: str | None    # why, for DENIED and REJECTED
     target_id: uuid.UUID | None = None
     risk: str | None = None
 
@@ -105,7 +91,7 @@ BREAKER_ACTION = {lim.OPEN: "BREAKER_OPENED", lim.HALF_OPEN: "BREAKER_HALF_OPEN"
 
 
 class PostgresRecorder:
-    """Writes the tool_calls row and the audit event in ONE transaction, as nexus_app under the tenant's row security."""
+    """Writes the row and its audit event in one transaction, so there is never a call without a trace."""
 
     def __init__(self, audit_keys: audit.AuditKeys | None = None, connect_fn: Callable | None = None):
         self._keys = audit_keys
@@ -141,10 +127,10 @@ def _connect_app():
 
 
 def _validate(model: type[StrictModel], raw):
-    """The model instance, or None. Kept outside any except block so no pydantic error (which quotes the input)
-    is chained onto the ToolError the caller sees."""
+    """The checked value, or None. Returning None instead of raising keeps pydantic's message, which quotes the input,
+    away from the error the caller sees."""
     if isinstance(raw, BaseModel):
-        raw = raw.model_dump()  # re-check: model_construct() skips validation
+        raw = raw.model_dump()  # check it again, model_construct() can build one without any check
     if not isinstance(raw, dict):
         return None
     try:
@@ -157,7 +143,7 @@ def _size_ok(raw) -> bool:
     try:
         data = raw.model_dump(mode="json") if isinstance(raw, BaseModel) else raw
         return len(json.dumps(data, default=str).encode("utf-8")) <= MAX_OUTPUT_BYTES
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):  # RecursionError: nested thousands of levels deep
         return False
 
 
@@ -172,8 +158,8 @@ class ToolGateway:
 
     def call(self, info: SessionInfo, agent: str, tool_name: str, args,
              correlation_id: uuid.UUID | None = None, budget: RunBudget | None = None) -> ToolResult | ActionProposal:
-        """`info` must come from SessionService.validate or authorize in this request. Raises ToolError on refusal.
-        `budget` is the run's RunBudget (TOOL-04); the caller keeps it and also charges its own iterations and tokens."""
+        """Raises ToolError when the call is refused. `info` has to come from the session check of this same request,
+        because the gateway trusts the role in it."""
         if budget is not None and not isinstance(budget, RunBudget):
             raise ToolError("BUDGET_INVALID")
         if not isinstance(info, SessionInfo):
@@ -191,7 +177,7 @@ class ToolGateway:
             self._recorder.record(rec)
             return rec
 
-        # 0. the run's tool-call budget: every call counts, also the ones refused below (TOOL-04)
+        # The budget counts every call, also the refused ones. Otherwise a model could keep knocking for free.
         if budget is not None:
             try:
                 budget.charge_tool_call()
@@ -203,7 +189,7 @@ class ToolGateway:
                 finish(DENIED, code)
                 raise ToolError(code)
 
-        # 1. registered tool, 2. agent allowlist, 3. user permission (TOOL-03)
+        # Both must be allowed: the agent by its list, and the person it works for by their role.
         if tool is None:
             finish(DENIED, "TOOL_UNKNOWN")
             raise ToolError("TOOL_UNKNOWN")
@@ -217,14 +203,14 @@ class ToolGateway:
             finish(DENIED, "MFA_REQUIRED")
             raise ToolError("MFA_REQUIRED")
 
-        # 4. strict arguments (TOOL-01)
+        # Unknown fields and wrong types are refused, not repaired.
         parsed = _validate(tool.args_model, args)
         if parsed is None:
             finish(REJECTED, "TOOL_ARGS_INVALID")
             raise ToolError("TOOL_ARGS_INVALID")
         ctx = ToolContext(info.tenant_id, info.user_id, correlation_id)
 
-        # 4b. TOOL-02: rate limit per tenant and tool (both kinds), then the breaker (READ only)
+        # Counted per tenant and tool, so one customer cannot slow down another.
         key, limits = (info.tenant_id, tool.name), tool.limits
         if not self._rate.allow(key, limits.rate_limit, limits.rate_window_seconds):
             finish(DENIED, "TOOL_RATE_LIMITED")
@@ -236,7 +222,7 @@ class ToolGateway:
                 finish(DENIED, "TOOL_CIRCUIT_OPEN")
                 raise ToolError("TOOL_CIRCUIT_OPEN")
 
-        # 5a. ACTION: never executed here
+        # A tool that changes something is never run here, it only becomes a proposal.
         if tool.kind is ToolKind.ACTION:
             plan = tool.plan(parsed, ctx)
             if not isinstance(plan, Plan):
@@ -247,12 +233,12 @@ class ToolGateway:
                                   args=parsed.model_dump(mode="json"), environment=plan.environment, risk=plan.risk,
                                   target_id=plan.target_id, tool_call_id=rec.id, requested_by=info.user_id)
 
-        # 5b. READ: run, then strict output and size (TOOL-01)
+        # A tool that only reads is run. No database transaction is open meanwhile, so a slow tool blocks nobody.
         status, raw = lim.run_with_deadline(lambda: tool.handler(parsed, ctx), limits.timeout_seconds)
         output = _validate(tool.output_model, raw) if status == lim.OK and _size_ok(raw) else None
         code = {lim.TIMEOUT: "TOOL_TIMEOUT", lim.ERROR: "TOOL_FAILED"}.get(status) or (
             None if output is not None else "TOOL_OUTPUT_INVALID")
-        if code:  # the tool's own failure: recorded as a code, the message is not kept
+        if code:  # the tool's own message is dropped, it could hold anything
             finish(REJECTED, code)
             self._audit_breaker(info, tool, self._breaker.failure(key, limits.breaker_threshold), correlation_id)
             raise ToolError(code)
