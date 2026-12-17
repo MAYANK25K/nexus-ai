@@ -1,13 +1,11 @@
-"""A job queue inside PostgreSQL (decision D-18).
+"""A job queue in a PostgreSQL table, so there is no second server to run (decision D-18 in docs/SECURITY_DECISIONS.md).
 
-Two database roles are used on purpose:
-- nexus_job_claim finds, leases and finishes jobs. It sees jobs of every tenant, but never a payload.
-- nexus_app reads the payload, only after setting the tenant taken from the job's own record.
+A worker does not own a job, it borrows it for some seconds (the lease). If the worker dies, the lease runs out and
+somebody else gets the job. No transaction stays open meanwhile. The price: a job can be delivered twice, so whoever
+handles it must cope with that.
 
-How a job moves:  queued -> running (leased) -> succeeded
-                  running + lease expired -> queued again (retry) -> ... -> dead (after max_attempts)
-No database transaction is held open while a job runs: the lease is just a timestamp.
-"""
+The role nexus_job_claim hands out the jobs of all tenants but cannot read what is in them. The content is read as
+nexus_app, after switching to the tenant of that job."""
 import json
 import logging
 import uuid
@@ -39,9 +37,9 @@ class JobQueue:
         self._app.close()
         self._claim.close()
 
-    # ---- producer side (runtime role, with a tenant) ----
     def enqueue(self, tenant_id, kind: str, payload: dict, idempotency_key: Optional[str] = None,
                 max_attempts: int = 3) -> uuid.UUID:
+        """Add a job. A second call with the same idempotency_key adds nothing and returns the first job."""
         tenant = str(uuid.UUID(str(tenant_id)))
         with self._app.connection() as c, c.transaction():
             c.execute("SELECT set_config('app.tenant_id', %s, true)", (tenant,))
@@ -50,21 +48,21 @@ class JobQueue:
                 "VALUES (%s, %s, %s::jsonb, %s, %s) ON CONFLICT (tenant_id, idempotency_key) DO NOTHING RETURNING id",
                 (tenant, kind, json.dumps(payload), idempotency_key, max_attempts),
             ).fetchone()
-            if row is None:  # same idempotency key again: hand back the job that already exists
+            if row is None:  # the key was used before
                 row = c.execute("SELECT id FROM jobs WHERE idempotency_key = %s", (idempotency_key,)).fetchone()
             return row[0]
 
-    # ---- worker side (claim role) ----
     def claim(self, worker_id: str, lease_seconds: float = 30, kinds: Optional[list[str]] = None) -> Optional[Job]:
-        """Lease one job. `kinds` limits the claim to those job kinds (None: any kind)."""
+        """Borrow the next job, or None if there is nothing to do."""
         with self._claim.connection() as c, c.transaction():
-            # Abandoned jobs that already used all their attempts go to the dead-letter state.
+            # Their worker vanished on the last allowed try. Nobody gets them again, a person has to look.
             dead = c.execute(
                 "UPDATE jobs SET status = 'dead', locked_by = NULL "
                 "WHERE status = 'running' AND lease_expires_at < now() AND attempts >= max_attempts "
                 "RETURNING id, tenant_id, kind, attempts"
             ).fetchall()
-            # SKIP LOCKED: if another worker is claiming a row right now, skip it instead of waiting.
+            # FOR UPDATE locks the row we pick. SKIP LOCKED makes other workers step over it to the next job. Without it
+            # they would all queue up behind the same row.
             row = c.execute(
                 "UPDATE jobs SET status = 'running', attempts = attempts + 1, locked_by = %s, "
                 "lease_expires_at = now() + make_interval(secs => %s) "
@@ -81,7 +79,7 @@ class JobQueue:
         return Job(*row) if row else None
 
     def complete(self, job: Job, worker_id: str) -> bool:
-        """True if we still held the lease. False means the job was given to someone else: do not count it."""
+        """False means our lease was over and somebody else has the job, so our result does not count."""
         with self._claim.connection() as c:
             return c.execute(
                 "UPDATE jobs SET status = 'succeeded', locked_by = NULL, lease_expires_at = NULL "
@@ -89,7 +87,7 @@ class JobQueue:
             ).rowcount == 1
 
     def fail(self, job: Job, worker_id: str, error_code: str, retry_in_seconds: float = 5) -> str:
-        """Retry later, or dead-letter when attempts are used up. Returns the new status."""
+        """Try again later, or give up after the last attempt. Returns "queued", "dead" or "lease_lost"."""
         with self._claim.connection() as c:
             row = c.execute(
                 "UPDATE jobs SET last_error_code = %s, locked_by = NULL, lease_expires_at = NULL, "
@@ -103,8 +101,7 @@ class JobQueue:
         return row[0] if row else "lease_lost"
 
     def defer(self, job: Job, worker_id: str, retry_in_seconds: float, error_code: str) -> bool:
-        """Put the job back without counting this attempt (a hold, not a failure: for example a paused action).
-        True if we still held the lease."""
+        """Put the job back without counting the attempt. For waiting, not for errors."""
         with self._claim.connection() as c:
             return c.execute(
                 "UPDATE jobs SET status = 'queued', attempts = greatest(attempts - 1, 0), locked_by = NULL, "
@@ -114,7 +111,7 @@ class JobQueue:
             ).rowcount == 1
 
     def dead_letter(self, job: Job, worker_id: str, error_code: str) -> bool:
-        """Dead-letter now, whatever attempts are left (a job that must never run, such as a tenant mismatch)."""
+        """Give up at once. For a job that must never run, whatever attempts are left."""
         with self._claim.connection() as c:
             done = c.execute(
                 "UPDATE jobs SET status = 'dead', last_error_code = %s, locked_by = NULL, lease_expires_at = NULL "
@@ -125,7 +122,6 @@ class JobQueue:
             self._alert(job)
         return done
 
-    # ---- reading the payload (runtime role, tenant taken from the job record) ----
     def load_payload(self, job: Job) -> Optional[dict]:
         with self._app.connection() as c, c.transaction():
             c.execute("SELECT set_config('app.tenant_id', %s, true)", (str(job.tenant_id),))

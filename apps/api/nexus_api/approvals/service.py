@@ -1,22 +1,12 @@
-"""Approval requests for proposed actions (Phase 2b; APR-01 to 03, 05 to 08, 11, 12; MFA-06; decision D-24).
+"""An approval is a person's yes to one exact action. This file creates the request, takes the decision and later hands
+the approval to the worker, once.
 
-An action is {tool, args, environment, target_id, risk} (plus an optional tool_version). The approval binds the tenant,
-the approval id, the expiry and the canonical action in one SHA-256 (action_hash). An approver decides on a hash they
-were shown; the executor later presents the action it is about to run, and it is accepted only if it hashes to the
-same value, once (consume).
+The trick is action_hash(): a fingerprint of the action together with the organisation, the approval id and the expiry
+time. The approver answers for a fingerprint, and the worker may only run an action with that same fingerprint. Change
+one letter after the yes and it no longer counts. The reasons are in decision D-24 in docs/SECURITY_DECISIONS.md.
 
-Rules, in the order they are checked when deciding:
-- another tenant's approval does not exist here: NOT_FOUND, the same as a missing id, plus an audit event (APR-08);
-- PRODUCTION needs approval.decide.production, NONPROD needs approval.decide.nonprod, both flagged for MFA (APR-07);
-- the requester never decides their own request (APR-06; also a CHECK in the database);
-- only a PENDING request can be decided (APR-03, APR-12); a PENDING request past its expiry becomes EXPIRED (APR-02);
-- HIGH and CRITICAL need a TOTP check in the last 5 minutes, else MFA_REQUIRED (MFA-06);
-- the presented hash must equal the stored one, and the stored action must still hash to it (APR-01).
-
-Data is read and written as nexus_app under forced row-level security, with the tenant set inside the transaction.
-Every request, decision, refusal and use writes an audit event in the same transaction. Refusals are committed (so
-the audit event stays) and then raised as ApprovalError with a stable code.
-"""
+A refusal is committed first and raised afterwards. Raising inside the transaction would also erase the audit event
+that says somebody tried."""
 import hashlib
 import hmac
 import os
@@ -33,25 +23,31 @@ from nexus_api.identity.sessions import SessionInfo, SessionService
 
 DECIDE_PERMISSION = {"NONPROD": "approval.decide.nonprod", "PRODUCTION": "approval.decide.production"}
 RISKS = ("LOW", "MEDIUM", "HIGH", "CRITICAL")
-FRESH_MFA_RISKS = frozenset({"HIGH", "CRITICAL"})  # MFA-06: TOTP within sessions.FRESH_MINUTES
-DEFAULT_EXPIRY_MINUTES = 30  # D-24
+FRESH_MFA_RISKS = frozenset({"HIGH", "CRITICAL"})  # these need a code from the last sessions.FRESH_MINUTES
+DEFAULT_EXPIRY_MINUTES = 30
 MAX_EXPIRY_MINUTES = 24 * 60
 MAX_ACTION_BYTES = 16 * 1024
 MAX_DEPTH = 8
+# Put in front of everything we hash here, so this hash can never be mistaken for one made for another purpose.
 HASH_DOMAIN = b"nexus-approval-v1|"
 
+# Use these with fullmatch(). With match(), "$" also accepts a line break at the end of the text.
 TOOL = re.compile(r"^[a-z][a-z0-9_.-]{0,79}$")
 TOOL_VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+-]{0,39}$")
 TARGET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/@-]{0,199}$")
 ARG_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]{0,63}$")
 SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
+# jsonb cannot store these: the NUL character and half of a surrogate pair.
+UNSTORABLE = re.compile(r"[\x00\ud800-\udfff]")
+MAX_INT = 2**53 - 1  # a browser rounds bigger numbers, so the approver would see another number than the one we hash
 REQUIRED_KEYS = frozenset({"tool", "args", "environment", "target_id", "risk"})
 OPTIONAL_KEYS = frozenset({"tool_version"})
 
 
 class ApprovalError(IdentityError):
-    """A stable code only: NOT_FOUND, FORBIDDEN, MFA_REQUIRED, SESSION_INVALID, SELF_APPROVAL, NOT_PENDING, EXPIRED,
-    HASH_MISMATCH, NOT_APPROVED, ALREADY_CONSUMED, NOT_CONSUMED, ACTION_INVALID, EXPIRY_INVALID."""
+    """The message is always one of these codes: NOT_FOUND, FORBIDDEN, MFA_REQUIRED, SESSION_INVALID, SELF_APPROVAL,
+    NOT_PENDING, EXPIRED, HASH_MISMATCH, NOT_APPROVED, ALREADY_CONSUMED, NOT_CONSUMED, ACTION_INVALID or
+    EXPIRY_INVALID."""
 
 
 @dataclass(frozen=True)
@@ -70,14 +66,18 @@ class Approval:
     consumed_at: datetime | None
 
 
-# ---- canonical action and its hash (pure functions) -------------------------------------------------------------
+# The action and its hash
 def _check_value(value, depth: int) -> None:
     if depth > MAX_DEPTH:
         raise ApprovalError("ACTION_INVALID")
-    if value is None or isinstance(value, bool | int):
+    if value is None or isinstance(value, bool):
+        return
+    if isinstance(value, int):
+        if abs(value) > MAX_INT:
+            raise ApprovalError("ACTION_INVALID")
         return
     if isinstance(value, str):
-        if "\x00" in value:  # PostgreSQL jsonb cannot store it, so the stored action would differ
+        if UNSTORABLE.search(value):
             raise ApprovalError("ACTION_INVALID")
         return
     if isinstance(value, list):
@@ -86,25 +86,26 @@ def _check_value(value, depth: int) -> None:
         return
     if isinstance(value, dict):
         for key, item in value.items():
-            if not isinstance(key, str) or not ARG_KEY.match(key):
+            if not isinstance(key, str) or not ARG_KEY.fullmatch(key):
                 raise ApprovalError("ACTION_INVALID")
             _check_value(item, depth + 1)
         return
-    raise ApprovalError("ACTION_INVALID")  # floats, bytes, objects: no ambiguous encodings in a signed value
+    # Floats land here on purpose: 1.0 can be written in several ways, and each way would give another hash.
+    raise ApprovalError("ACTION_INVALID")
 
 
 def validate_action(action) -> dict:
-    """Return the action if it is well formed, else raise ACTION_INVALID. Nothing is coerced or dropped."""
+    """Return the action unchanged, or raise ACTION_INVALID. Nothing is repaired: what we check is what we hash."""
     if not isinstance(action, dict) or not REQUIRED_KEYS <= set(action) or set(action) - REQUIRED_KEYS - OPTIONAL_KEYS:
         raise ApprovalError("ACTION_INVALID")
-    if not isinstance(action["tool"], str) or not TOOL.match(action["tool"]):
+    if not isinstance(action["tool"], str) or not TOOL.fullmatch(action["tool"]):
         raise ApprovalError("ACTION_INVALID")
     if "tool_version" in action and not (isinstance(action["tool_version"], str)
-                                         and TOOL_VERSION.match(action["tool_version"])):
+                                         and TOOL_VERSION.fullmatch(action["tool_version"])):
         raise ApprovalError("ACTION_INVALID")
-    if action["environment"] not in DECIDE_PERMISSION or action["risk"] not in RISKS:
+    if action["environment"] not in tuple(DECIDE_PERMISSION) or action["risk"] not in RISKS:
         raise ApprovalError("ACTION_INVALID")
-    if not isinstance(action["target_id"], str) or not TARGET.match(action["target_id"]):
+    if not isinstance(action["target_id"], str) or not TARGET.fullmatch(action["target_id"]):
         raise ApprovalError("ACTION_INVALID")
     if not isinstance(action["args"], dict):
         raise ApprovalError("ACTION_INVALID")
@@ -115,14 +116,15 @@ def validate_action(action) -> dict:
 
 
 def action_hash(tenant_id: uuid.UUID, approval_id: uuid.UUID, expires_at: datetime, action: dict) -> str:
-    """SHA-256 over the canonical JSON of the action, bound to tenant, approval id and expiry."""
+    """Two equal actions still get different hashes, because the approval id and the expiry are hashed as well. So a yes
+    cannot be moved to another request or stretched in time."""
     bound = {"tenant_id": str(tenant_id), "approval_id": str(approval_id), "expires_at": audit._ts(expires_at),
              "action": validate_action(action)}
     return hashlib.sha256(HASH_DOMAIN + audit.canonical(bound)).hexdigest()
 
 
 def same_hash(a: str, b: str) -> bool:
-    return isinstance(a, str) and isinstance(b, str) and bool(SHA256_HEX.match(a)) and hmac.compare_digest(a, b)
+    return isinstance(a, str) and isinstance(b, str) and bool(SHA256_HEX.fullmatch(a)) and hmac.compare_digest(a, b)
 
 
 def _as_uuid(value) -> uuid.UUID | None:
@@ -134,7 +136,8 @@ def _as_uuid(value) -> uuid.UUID | None:
         return None
 
 
-# Fixed statements only (no SQL is built from strings at run time). The last column says whether it has expired.
+# All SQL is fixed text. The last column, "expires_at <= now()", asks the database whether the request is too old. We
+# use the clock of the database everywhere, so a wrong clock on one of our servers changes nothing.
 SELECT_PLAIN = ("SELECT id, tenant_id, requested_by, action, action_hash, risk, environment, status, expires_at, "
                 "decided_by, decided_at, consumed_at, expires_at <= now() FROM approval_requests WHERE id = %s")
 SELECT_LOCKED = ("SELECT id, tenant_id, requested_by, action, action_hash, risk, environment, status, expires_at, "
@@ -164,6 +167,16 @@ def _row(row) -> tuple[Approval, bool]:
     return Approval(*row[:12]), bool(row[12])
 
 
+def _untouched(a: Approval) -> bool:
+    """Is the stored request still what was asked for? Risk and environment are also kept in columns of their own, and
+    those columns decide who may approve. So they must still agree with the hashed action."""
+    try:
+        digest = action_hash(a.tenant_id, a.id, a.expires_at, a.action)
+    except ApprovalError:  # the stored action is not even well formed any more
+        return False
+    return same_hash(digest, a.action_hash) and (a.risk, a.environment) == (a.action["risk"], a.action["environment"])
+
+
 class ApprovalService:
     def __init__(self, sessions: SessionService, app_password: str | None = None,
                  audit_keys: audit.AuditKeys | None = None):
@@ -171,10 +184,10 @@ class ApprovalService:
         self._password = app_password or os.environ["NEXUS_APP_PASSWORD"]
         self._audit_keys = audit_keys
 
-    # ---- plumbing --------------------------------------------------------------------------------------------
     @contextmanager
     def _tenant_tx(self, tenant_id: uuid.UUID):
-        """nexus_app, one real transaction, tenant set for this transaction only (forced RLS does the rest)."""
+        """One transaction that can see one tenant. Row security in PostgreSQL hides every other row, so a query that
+        forgets its tenant filter finds nothing instead of too much. The setting ends with the transaction."""
         with connect("nexus_app", self._password) as c:
             c.autocommit = True
             with c.transaction():
@@ -199,10 +212,11 @@ class ApprovalService:
             raise ApprovalError(str(exc)) from None
 
     def expire_pending(self, claim_password: str | None = None, batch: int = 100) -> int:
-        """Run by the scheduler (D-30). PENDING approvals past their expiry become EXPIRED and APPROVAL_EXPIRED is
-        audited in the tenant's chain, with no actor (the system did it). The listing role sees four columns only;
-        the change is made as nexus_app under the row's tenant, and the status guard sits in the SQL, so a request
-        that was decided or expired meanwhile is skipped. Returns how many were expired."""
+        """Close the requests nobody answered in time. The scheduler calls this. Returns how many were closed.
+
+        Two database roles share the work: nexus_job_claim may look across tenants but sees only ids, status and expiry,
+        and nexus_app makes the change inside one tenant. Somebody may settle a request between the two steps. The
+        conditions inside EXPIRE then match nothing, and their decision stays."""
         with connect("nexus_job_claim", claim_password or os.environ["NEXUS_JOB_CLAIM_PASSWORD"]) as lister:
             lister.autocommit = True
             due = [(r[0], r[1]) for r in lister.execute(SWEEP_LIST, (int(batch),)).fetchall()]
@@ -214,20 +228,19 @@ class ApprovalService:
                     expired += 1
         return expired
 
-    # ---- request ---------------------------------------------------------------------------------------------
     def request(self, raw: str, action: dict, expires_in_minutes: int = DEFAULT_EXPIRY_MINUTES, then=None) -> Approval:
-        """A member with action.request asks for approval of one exact action. Returns the PENDING approval.
+        """Ask for permission to run one exact action.
 
-        `then(conn, approval)` runs inside the same transaction after the request is written and audited (the
-        workflow run records its approval there): if it raises, the request is rolled back with it."""
+        The workflow passes `then` to link the request to its incident. It runs in the same transaction, so if it
+        raises, the request disappears too."""
         info = self._authorize(raw, "action.request")
         validate_action(action)
         if isinstance(expires_in_minutes, bool) or not isinstance(expires_in_minutes, int) \
                 or not 1 <= expires_in_minutes <= MAX_EXPIRY_MINUTES:
             raise ApprovalError("EXPIRY_INVALID")
-        approval_id = uuid.uuid4()  # chosen here so the hash can bind it
+        approval_id = uuid.uuid4()  # made here and not by the database, because the hash needs it
         with self._tenant_tx(info.tenant_id) as c:
-            now = c.execute("SELECT now()").fetchone()[0]  # the transaction time, also used for created_at
+            now = c.execute("SELECT now()").fetchone()[0]  # the same moment that created_at gets
             expires_at = now + timedelta(minutes=expires_in_minutes)
             digest_ = action_hash(info.tenant_id, approval_id, expires_at, action)
             row = c.execute(INSERT, (approval_id, info.tenant_id, info.user_id, audit.canonical(action).decode("ascii"), digest_,
@@ -239,9 +252,9 @@ class ApprovalService:
                 then(c, _row(row)[0])
         return _row(row)[0]
 
-    # ---- read ------------------------------------------------------------------------------------------------
     def get(self, raw: str, approval_id) -> Approval:
-        """For the requester or anyone who may decide it. Another tenant's approval is NOT_FOUND (audited)."""
+        """For the requester and for people who may decide it. An approval of another tenant looks like a missing
+        one, so nobody can find out which ids are real."""
         info = self._session(raw)
         aid, error, found = _as_uuid(approval_id), None, None
         with self._tenant_tx(info.tenant_id) as c:
@@ -258,27 +271,31 @@ class ApprovalService:
             self._authorize(raw, DECIDE_PERMISSION[found.environment])
         return found
 
-    # ---- decide ----------------------------------------------------------------------------------------------
     def _decision_error(self, raw: str, a: Approval, expired: bool, presented_hash: str) -> tuple[str | None, SessionInfo | None]:
+        """Why this person may not decide this request (None: they may), and who they are."""
         try:
-            who = self._sessions.authorize(raw, DECIDE_PERMISSION[a.environment])  # APR-07; MFA-flagged permissions
+            who = self._sessions.authorize(raw, DECIDE_PERMISSION[a.environment])
         except IdentityError as exc:
             return str(exc), None
         if who.user_id == a.requested_by:
-            return "SELF_APPROVAL", who  # APR-06
+            # We compare people, not roles: a requester who was made a manager in the meantime is still refused.
+            return "SELF_APPROVAL", who
         if a.status != "PENDING":
-            return "NOT_PENDING", who  # APR-03, APR-12
+            return "NOT_PENDING", who
         if expired:
-            return "EXPIRED", who  # APR-02
+            return "EXPIRED", who
         if a.risk in FRESH_MFA_RISKS and not who.mfa_recent:
-            return "MFA_REQUIRED", who  # MFA-06
-        stored_ok = same_hash(action_hash(a.tenant_id, a.id, a.expires_at, a.action), a.action_hash)
-        if not stored_ok or not same_hash(presented_hash, a.action_hash):
-            return "HASH_MISMATCH", who  # APR-01
+            return "MFA_REQUIRED", who
+        # Two questions: was the stored action changed since the request, and does the approver answer for this one?
+        if not _untouched(a) or not same_hash(presented_hash, a.action_hash):
+            return "HASH_MISMATCH", who
         return None, who
 
     def decide(self, raw: str, approval_id, approve: bool, presented_hash: str) -> Approval:
-        """Approve or reject the exact action behind presented_hash. Exactly one decision can ever win."""
+        """Approve or reject the action behind presented_hash, the fingerprint the person saw on the screen.
+
+        The row stays locked until the end. When two managers click at the same moment, the second one waits and then
+        finds that the request is no longer PENDING."""
         if not isinstance(approve, bool):
             raise ApprovalError("ACTION_INVALID")
         info = self._session(raw)
@@ -288,7 +305,7 @@ class ApprovalService:
             if row is None:
                 self._audit(c, info.tenant_id, "APPROVAL_NOT_FOUND", actor_id=info.user_id, target_id=aid,
                             payload={"op": "DECIDE"})
-                error = "NOT_FOUND"  # APR-08: the same answer as a missing id
+                error = "NOT_FOUND"
             else:
                 a, expired = _row(row)
                 error, who = self._decision_error(raw, a, expired, presented_hash)
@@ -315,7 +332,7 @@ class ApprovalService:
         return result
 
     def cancel(self, raw: str, approval_id) -> Approval:
-        """Only the requester, only while PENDING."""
+        """Take a request back. Only the person who made it, and only while nobody has answered."""
         info = self._session(raw)
         aid, error, result = _as_uuid(approval_id), None, None
         with self._tenant_tx(info.tenant_id) as c:
@@ -342,10 +359,10 @@ class ApprovalService:
             raise ApprovalError(error)
         return result
 
-    # ---- execution side (called by the worker, which has a tenant id from its job, not a session) -----------
+    # From here on the caller is our own code, not a person. It has no session and brings the tenant id of its job.
     def _use(self, tenant_id: uuid.UUID, approval_id, action: dict | None, op: str, then=None) -> Approval:
-        """op is CHECK (unused approval), CONSUME (use it once; `then(conn, approval)` runs in the same transaction)
-        or DISPATCH (an approval already consumed for an execution; the stored action is presented)."""
+        """The one gate in front of every use. `op` says what the caller wants. CHECK looks at an unused approval.
+        CONSUME uses it up. DISPATCH looks at one that was used up for an execution, and checks the stored action."""
         tid, aid = _as_uuid(tenant_id), _as_uuid(approval_id)
         if tid is None:
             raise ApprovalError("NOT_FOUND")
@@ -367,11 +384,11 @@ class ApprovalService:
                 elif op == "DISPATCH" and a.consumed_at is None:
                     error = "NOT_CONSUMED"
                 elif op != "DISPATCH" and a.consumed_at is not None:
-                    error = "ALREADY_CONSUMED"  # APR-05
+                    error = "ALREADY_CONSUMED"
                 elif expired:
                     error = "EXPIRED"
-                elif not same_hash(presented, a.action_hash):
-                    error = "HASH_MISMATCH"  # APR-11: changed arguments need a new approval
+                elif not _untouched(a) or not same_hash(presented, a.action_hash):
+                    error = "HASH_MISMATCH"
                 elif consume:
                     done = c.execute(CONSUME, (a.id, presented)).fetchone()
                     if done is None:
@@ -380,7 +397,7 @@ class ApprovalService:
                         result = _row(done)[0]
                         self._audit(c, tid, "APPROVAL_CONSUMED", target_id=a.id)
                         if then is not None:
-                            then(c, result)  # an exception here rolls the consume back as well
+                            then(c, result)  # if this raises, the approval is unused again
                 else:
                     result = a
                 if error:
@@ -390,17 +407,17 @@ class ApprovalService:
         return result
 
     def assert_executable(self, tenant_id: uuid.UUID, approval_id, action: dict) -> Approval:
-        """Check without using: APPROVED, unused, unexpired, and this exact action. Refusals are audited."""
+        """Would consume() work right now? Changes nothing except the audit log, which keeps a refusal."""
         return self._use(tenant_id, approval_id, action, "CHECK")
 
     def consume(self, tenant_id: uuid.UUID, approval_id, action: dict, then=None) -> Approval:
-        """Mark the approval used for this exact action. Succeeds once; every later call is ALREADY_CONSUMED.
+        """Use the approval up for this exact action. Works once, after that it is ALREADY_CONSUMED.
 
-        `then(conn, approval)` runs inside the same transaction after the use is recorded (the execution outbox,
-        decision D-27): if it raises, the use is rolled back with it."""
+        `then` runs in the same transaction. The execution is queued there, so "used" and "queued" happen together or
+        not at all."""
         return self._use(tenant_id, approval_id, action, "CONSUME", then)
 
     def assert_dispatchable(self, tenant_id: uuid.UUID, approval_id) -> Approval:
-        """For the execution worker, after the consume: APPROVED, consumed, unexpired, and the stored action still
-        hashes to the stored hash (a rewrite in the database is refused). Refusals are audited (op DISPATCH)."""
+        """The last look before an action really runs. Minutes may have passed in the queue, so the worker asks again
+        whether the approval is still valid and the stored action still has its hash."""
         return self._use(tenant_id, approval_id, None, "DISPATCH")

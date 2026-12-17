@@ -1,20 +1,11 @@
-"""One process for the periodic work (decision D-30).
+"""The clock of NEXUS: runs the small jobs that nobody clicks on, like "run what was approved" or "close requests that
+nobody answered". The list with the intervals is in build_jobs().
 
-    python -m nexus_api.scheduler [--once]      (needs PYTHONPATH=apps/api;. and a filled .env)
+    python -m nexus_api.scheduler          runs until you press Ctrl+C
+    python -m nexus_api.scheduler --once   runs each job one time, handy for a quick check
 
-Jobs, each on its own interval with a little jitter, so several copies do not hit the database in the same second:
-    execution   run queued executions until the queue is idle     every 5 s
-    reconciler  expired leases -> UNKNOWN, resolve UNKNOWN         every 30 s
-    mfa_resets  complete MFA resets whose delay has passed         every 60 s
-    approvals   expire PENDING approvals past expires_at           every 60 s
-    anchor      write the audit anchor (AUD-12)                    every hour
-
-Every job runs isolated: an exception is caught, logged as a code (the exception class only, never its message, which
-could carry data) and does not stop the others. The first failure of a streak is passed to on_failure (an alert); the
-streak ends with the next success. SIGINT and SIGTERM stop the loop after the job that is running. `--once` runs every
-job once, in the order above, and exits with 1 if any of them failed (for tests and cron).
-Clock and sleep are injectable, so tests never wait.
-"""
+For the demo you do not need to start this. The website already runs the same jobs in the background, and it has to: the
+simulated services live in its memory, and a second process would restart its own private copy."""
 import argparse
 import logging
 import os
@@ -23,17 +14,19 @@ import signal
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 log = logging.getLogger("nexus.scheduler")
 
-JITTER = 0.1  # +/- 10 percent of the interval
-MAX_EXECUTIONS_PER_TICK = 100  # one busy queue must not starve the other jobs
+JITTER = 0.1  # each wait is up to 10 percent shorter or longer, so that two copies drift apart
+STOP_CHECK_SECONDS = 0.5
+MAX_EXECUTIONS_PER_TICK = 100  # then the other jobs get their turn
 
 
 class JobFailure(Exception):
-    """A job that finished but did not do its work. `code` is stable text; `alerted` means the job already alerted."""
+    """A job ran but could not do its work. alerted=True means it already told somebody, so we do not alert again."""
 
     def __init__(self, code: str, alerted: bool = False):
         super().__init__(code)
@@ -46,7 +39,7 @@ class Job:
     fn: Callable[[], object]
     interval: float
     next_due: float = 0.0
-    failures: int = 0  # length of the current streak
+    failures: int = 0  # in a row
 
 
 @dataclass(frozen=True)
@@ -54,6 +47,14 @@ class Outcome:
     name: str
     ok: bool
     code: Optional[str]
+
+
+def wait_or_stop(stopped: threading.Event, seconds: float) -> None:
+    """Sleep, but notice Ctrl+C. Windows delivers it only when a wait ends, so one long wait would keep the window frozen
+    for seconds. Many short waits do not."""
+    end = time.monotonic() + seconds
+    while (left := end - time.monotonic()) > 0 and not stopped.wait(min(left, STOP_CHECK_SECONDS)):
+        pass
 
 
 def failure_code(exc: BaseException) -> str:
@@ -68,7 +69,7 @@ class Scheduler:
     clock: Callable[[], float] = time.monotonic
     sleep: Callable[[float], None] = time.sleep
     rng: Callable[[], float] = random.random
-    on_failure: Optional[Callable[[str, str], None]] = None  # (job name, code); first failure of a streak only
+    on_failure: Optional[Callable[[str, str], None]] = None  # gets (job name, code)
     stopped: threading.Event = field(default_factory=threading.Event)
 
     def __post_init__(self):
@@ -82,7 +83,9 @@ class Scheduler:
     def _run_job(self, job: Job) -> Outcome:
         try:
             job.fn()
-        except Exception as exc:  # isolation: nothing a job does may stop the others (KeyboardInterrupt still passes)
+        except Exception as exc:
+            # One broken job must not stop the others. We log only the type of the error, because its text could
+            # contain customer data. The alert goes out on the first failure, not again every few seconds.
             code = failure_code(exc)
             job.failures += 1
             log.error("job %s failed: %s (streak %d)", job.name, code, job.failures)
@@ -98,11 +101,11 @@ class Scheduler:
         return Outcome(job.name, True, None)
 
     def run_once(self) -> list[Outcome]:
-        """Every job, once, in order, whatever its interval (--once)."""
+        """Every job one time, due or not."""
         return [self._run_job(j) for j in self.jobs]
 
     def tick(self) -> list[Outcome]:
-        """Run the jobs that are due, in order, and schedule each one's next run."""
+        """Run the jobs whose time has come."""
         outcomes = []
         for job in self.jobs:
             now = self.clock()
@@ -122,10 +125,10 @@ class Scheduler:
             self.sleep(wait)
 
 
-# ---- the real jobs --------------------------------------------------------------------------------------------
 def build_jobs(executor=None, anchor_store=None, channel=None) -> tuple[list[Job], Callable[[], None]]:
-    """The five production jobs and a function that closes what they opened. The default executor is the
-    SIMULATED restart server (in this process); a real integration replaces it in Phase 4."""
+    """The real jobs with their intervals in seconds, and a function that closes the database connections.
+
+    The imports are in here so that the tests of the loop above need no database settings."""
     from db.conn import conninfo_for, connect
     from nexus_api.approvals.service import ApprovalService
     from nexus_api.audit.anchor import DirectoryAnchorStore, run_anchor
@@ -135,7 +138,7 @@ def build_jobs(executor=None, anchor_store=None, channel=None) -> tuple[list[Job
     from nexus_api.identity.mfa import MfaService
     from nexus_api.job_queue import JobQueue
     from nexus_api.tools.simulated_mcp import SimulatedMcpServer
-    from ops.alerts import AlertChannel
+    from ops.alerts import AlertChannel, dead_job_alert
 
     env = os.environ
     executor = executor or SimulatedRestartExecutor(SimulatedMcpServer(), timeout_seconds=5)
@@ -143,12 +146,16 @@ def build_jobs(executor=None, anchor_store=None, channel=None) -> tuple[list[Job
     mfa = MfaService()
     approvals = ApprovalService(mfa)
     queue = JobQueue(conninfo_for("nexus_app", env["NEXUS_APP_PASSWORD"]),
-                     conninfo_for("nexus_job_claim", env["NEXUS_JOB_CLAIM_PASSWORD"]))
-    worker = ExecutionWorker(queue, approvals, executor, f"scheduler-{os.getpid()}", lease_seconds=60)
+                     conninfo_for("nexus_job_claim", env["NEXUS_JOB_CLAIM_PASSWORD"]),
+                     on_dead=dead_job_alert(channel))
+    # The process id is not enough: in containers every copy can be process 1. With equal names one copy could close a
+    # job that the other one is holding.
+    name = f"scheduler-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    worker = ExecutionWorker(queue, approvals, executor, name, lease_seconds=60)
     reconciler = Reconciler(executor)
 
     def execution() -> None:
-        for _ in range(MAX_EXECUTIONS_PER_TICK):  # until idle
+        for _ in range(MAX_EXECUTIONS_PER_TICK):
             if worker.run_once() is None:
                 return
 
@@ -157,7 +164,7 @@ def build_jobs(executor=None, anchor_store=None, channel=None) -> tuple[list[Job
             conn.autocommit = True
             result = run_anchor(conn, AuditKeys.from_env(), anchor_store or DirectoryAnchorStore.from_env(), channel)
         if not result.ok:
-            raise JobFailure("ANCHOR_NOT_WRITTEN", alerted=True)  # run_anchor audited and alerted already
+            raise JobFailure("ANCHOR_NOT_WRITTEN", alerted=True)  # run_anchor sent its own alert
 
     jobs = [Job("execution", execution, 5), Job("reconciler", reconciler.run, 30),
             Job("mfa_resets", mfa.complete_due_mfa_resets, 60), Job("approvals", approvals.expire_pending, 60),
@@ -169,7 +176,7 @@ def alert_on_failure(channel) -> Callable[[str, str], None]:
     from ops.alerts import Alert
 
     def send(name: str, code: str) -> None:
-        channel.send(Alert("SEV3", f"scheduler job {name} failed", f"job={name} code={code}"))  # codes only
+        channel.send(Alert("SEV3", f"scheduler job {name} failed", f"job={name} code={code}"))
     return send
 
 
@@ -178,14 +185,14 @@ def main(argv=None) -> int:
     parser.add_argument("--once", action="store_true", help="run every job once and exit (1 if any failed)")
     args = parser.parse_args(argv)
     from ops.logs import setup_logging
-    setup_logging()  # JSON lines without secrets or personal data (LOG-01)
+    setup_logging()
     from db.conn import load_env
     from ops.alerts import AlertChannel
     load_env()
     channel = AlertChannel.from_env()
     jobs, close = build_jobs(channel=channel)
     sched = Scheduler(jobs, on_failure=alert_on_failure(channel))
-    sched.sleep = sched.stopped.wait  # wakes at once on a signal
+    sched.sleep = lambda seconds: wait_or_stop(sched.stopped, seconds)
     try:
         if args.once:
             return 0 if all(o.ok for o in sched.run_once()) else 1

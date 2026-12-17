@@ -1,9 +1,6 @@
-"""APR-13: the emergency approval path is switched off (decision D-04, MVP scope).
-
-It needs three different eligible people and is not built. "Off" means there is no way to ask for it: no route, no
-field on a decision and no method that skips the normal approval. When it is built (after the MVP), these tests are
-replaced by the real APR-13 test.
-"""
+"""There is no emergency way around an approval. It would need three different people who are allowed to give it, and it
+is not built (decision D-04 in docs/SECURITY_DECISIONS.md). These tests make sure nobody adds a half-finished one: no
+route, no extra field on a decision, no method. Whoever builds the real thing replaces them."""
 import os
 
 import pytest
@@ -16,7 +13,7 @@ from nexus_api.web.security import WebSettings
 
 @pytest.fixture
 def paths(monkeypatch):
-    for name in ("NEXUS_APP_PASSWORD", "NEXUS_AUTH_PASSWORD"):  # read by create_app; nothing connects
+    for name in ("NEXUS_APP_PASSWORD", "NEXUS_AUTH_PASSWORD"):  # create_app reads them, nothing connects
         monkeypatch.setenv(name, os.environ.get(name, "not-used"))
     app = create_app(settings=WebSettings(origin="http://127.0.0.1:8000", csrf_key=b"k" * 32), svc=object(),
                      limiter=object())

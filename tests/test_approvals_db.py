@@ -1,7 +1,7 @@
-"""Phase 2b approvals core against a real PostgreSQL: APR-01, 02, 03, 05, 06, 07, 08, 11, 12 and MFA-06.
+"""Approvals against a real PostgreSQL: who may decide, what a decision is tied to, and what happens when two people or
+two workers arrive at the same moment. The ids in the test names are listed in docs/SECURITY_TEST_PLAN.md.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
-"""
+Without a database these tests are skipped. CI sets REQUIRE_DB=1, then a missing database is an error."""
 import os
 import secrets
 import threading
@@ -42,7 +42,7 @@ def tenant(svc):
 
 @pytest.fixture
 def org(svc, clock, tenant):
-    """requester and a second operator (non-production approver), two managers (production approvers)."""
+    """Two operators, who may approve outside production, and two managers, who may approve in production."""
     return {"req": Person(svc, tenant, "IT_OPERATOR").enroll(clock),
             "op": Person(svc, tenant, "IT_OPERATOR").enroll(clock),
             "mgr": Person(svc, tenant, "MANAGER").enroll(clock),
@@ -72,7 +72,7 @@ def audit_rows(chain_id, target_id):
 
 
 def owner_sql(sql, *args):
-    """As an attacker with database access: row triggers off (session_replication_role = replica)."""
+    """Plays an attacker with full database access. This setting switches the row triggers off."""
     with connect_admin() as a:
         a.execute("SET session_replication_role = replica")
         a.execute(sql, args)
@@ -84,7 +84,7 @@ def chain_ok(chain_id):
         return audit.verify(v, audit.AuditKeys.from_env(), chain_id) == []
 
 
-# ---- request -------------------------------------------------------------------------------------------------
+# Asking
 def test_request_stores_the_bound_hash_and_is_audited(apr, org, tenant):
     a = apr.request(org["req"].tok, action(), expires_in_minutes=15)
     assert a.status == "PENDING" and a.requested_by == org["req"].id and a.tenant_id == tenant
@@ -108,7 +108,7 @@ def test_only_action_request_permission_can_request(svc, apr, clock, tenant, org
         assert code_of(apr.request, org["req"].tok, action(), expires_in_minutes=bad) == "EXPIRY_INVALID", bad
 
 
-# ---- APR-01 ----------------------------------------------------------------------------------------------------
+# The decision is tied to one exact action
 def test_apr01_presented_hash_that_differs_is_rejected_and_nothing_is_approved(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
     forged = action_hash(tenant, a.id, a.expires_at, action(service="db"))
@@ -122,11 +122,30 @@ def test_apr01_presented_hash_that_differs_is_rejected_and_nothing_is_approved(a
 
 def test_apr01_action_rewritten_in_the_database_cannot_be_approved(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
-    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # the guard trigger stops even the owner
+    with pytest.raises(psycopg.errors.InsufficientPrivilege):  # the trigger stops even the owner of the table
         admin_sql("UPDATE app.approval_requests SET action = action || '{\"target_id\": \"host-1\"}' WHERE id = %s", a.id)
     owner_sql("UPDATE app.approval_requests SET action = jsonb_set(action, '{args,service}', '\"db\"') WHERE id = %s", a.id)
     assert code_of(apr.decide, org["mgr"].tok, a.id, True, a.action_hash) == "HASH_MISMATCH"
     assert state(a.id) == ("PENDING", None, False)
+
+
+def test_apr01_a_broken_stored_action_is_refused_and_audited(apr, org, tenant):
+    a = apr.request(org["req"].tok, action())
+    owner_sql("UPDATE app.approval_requests SET action = action - 'risk' WHERE id = %s", a.id)
+    assert code_of(apr.decide, org["mgr"].tok, a.id, True, a.action_hash) == "HASH_MISMATCH"
+    assert audit_rows(tenant, a.id)[-1] == ("APPROVAL_DECISION_DENIED", {"code": "HASH_MISMATCH"})
+
+
+def test_apr01_apr07_rewritten_columns_do_not_open_a_production_action_to_an_operator(apr, org, tenant):
+    """The columns say NONPROD and LOW, the hashed action still says PRODUCTION and HIGH."""
+    a = apr.request(org["req"].tok, action())
+    owner_sql("UPDATE app.approval_requests SET environment = 'NONPROD', risk = 'LOW' WHERE id = %s", a.id)
+    assert code_of(apr.decide, org["op"].tok, a.id, True, a.action_hash) == "HASH_MISMATCH"
+    b = apr.request(org["req"].tok, action())
+    apr.decide(org["mgr"].tok, b.id, True, b.action_hash)
+    apr.consume(tenant, b.id, action())
+    owner_sql("UPDATE app.approval_requests SET risk = 'LOW' WHERE id = %s", b.id)  # would skip the pause for risky work
+    assert code_of(apr.assert_dispatchable, tenant, b.id) == "HASH_MISMATCH"
 
 
 def test_app_role_cannot_rewrite_the_action_or_delete(apr, org, tenant):
@@ -144,7 +163,7 @@ def test_app_role_cannot_rewrite_the_action_or_delete(apr, org, tenant):
         assert c.execute("SELECT count(*) FROM approval_requests").fetchone()[0] == 0  # no tenant, no rows
 
 
-# ---- APR-02 ----------------------------------------------------------------------------------------------------
+# Too late
 def expire(aid):
     owner_sql("UPDATE app.approval_requests SET created_at = created_at - interval '2 hours', "
               "expires_at = expires_at - interval '2 hours' WHERE id = %s", aid)
@@ -171,7 +190,7 @@ def test_apr02_approved_but_expired_cannot_be_executed(apr, org, tenant):
     assert state(a.id) == ("APPROVED", org["mgr"].id, False)
 
 
-# ---- APR-03 ----------------------------------------------------------------------------------------------------
+# Two people decide at the same moment
 def test_apr03_concurrent_decisions_exactly_one_wins(svc, apr, clock, tenant, org):
     deciders = [org["mgr"], org["mgr2"]] + [Person(svc, tenant, "MANAGER").enroll(clock) for _ in range(4)]
     a = apr.request(org["req"].tok, action())
@@ -180,7 +199,7 @@ def test_apr03_concurrent_decisions_exactly_one_wins(svc, apr, clock, tenant, or
     def slow_check(*args):
         found = check(*args)
         try:
-            barrier.wait(timeout=3)  # with the row lock only one gets here at a time, so this times out once
+            barrier.wait(timeout=3)  # times out, because the row lock lets only one thread get here
         except threading.BrokenBarrierError:
             pass
         return found
@@ -193,7 +212,7 @@ def test_apr03_concurrent_decisions_exactly_one_wins(svc, apr, clock, tenant, or
             results.append(("WON", apr.decide(p.tok, a.id, approve, a.action_hash).status))
         except ApprovalError as exc:
             results.append(("LOST", str(exc)))
-        except Exception as exc:  # anything else is a failure of the guard, not a clean loss
+        except Exception as exc:  # a crash is not the same as losing cleanly
             results.append(("ERROR", type(exc).__name__))
 
     threads = [threading.Thread(target=attempt, args=(p, i % 2 == 0)) for i, p in enumerate(deciders)]
@@ -209,7 +228,7 @@ def test_apr03_concurrent_decisions_exactly_one_wins(svc, apr, clock, tenant, or
 
 
 def test_apr03_a_final_decision_is_final_even_for_the_owner(apr, org, tenant):
-    """The database layer on its own: the trigger refuses to overturn or re-sign a decision."""
+    """Goes around the application: the trigger alone has to refuse this."""
     a = apr.request(org["req"].tok, action())
     apr.decide(org["mgr"].tok, a.id, True, a.action_hash)
     for sql, args in (("UPDATE app.approval_requests SET status = 'REJECTED' WHERE id = %s", (a.id,)),
@@ -221,7 +240,7 @@ def test_apr03_a_final_decision_is_final_even_for_the_owner(apr, org, tenant):
     assert state(a.id) == ("APPROVED", org["mgr"].id, False)
 
 
-# ---- APR-05 ----------------------------------------------------------------------------------------------------
+# An approval works once
 def test_apr05_a_used_approval_cannot_be_replayed(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
     apr.decide(org["mgr"].tok, a.id, True, a.action_hash)
@@ -261,9 +280,9 @@ def test_rejected_request_is_never_executable(apr, org, tenant):
     assert state(a.id) == ("REJECTED", org["mgr"].id, False)
 
 
-# ---- APR-06 ----------------------------------------------------------------------------------------------------
+# Nobody approves their own request
 def test_apr06_requester_cannot_approve_own_request(apr, org, tenant):
-    a = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))  # req holds approval.decide.nonprod
+    a = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))  # an operator may approve this kind
     assert code_of(apr.decide, org["req"].tok, a.id, True, a.action_hash) == "SELF_APPROVAL"
     assert code_of(apr.decide, org["req"].tok, a.id, False, a.action_hash) == "SELF_APPROVAL"
     assert state(a.id) == ("PENDING", None, False)
@@ -274,7 +293,7 @@ def test_apr06_requester_cannot_approve_own_request(apr, org, tenant):
     assert apr.decide(org["op"].tok, a.id, True, a.action_hash).status == "APPROVED"
 
 
-# ---- APR-07 ----------------------------------------------------------------------------------------------------
+# Only the right role
 def test_apr07_wrong_role_is_forbidden(svc, apr, clock, tenant, org):
     prod = apr.request(org["req"].tok, action(env="PRODUCTION", risk="LOW"))
     nonprod = apr.request(org["req"].tok, action(env="NONPROD", risk="LOW"))
@@ -292,7 +311,7 @@ def test_apr07_wrong_role_is_forbidden(svc, apr, clock, tenant, org):
     assert apr.decide(org["op"].tok, nonprod.id, True, nonprod.action_hash).status == "APPROVED"
 
 
-# ---- APR-08 ----------------------------------------------------------------------------------------------------
+# Other tenants
 def test_apr08_cross_tenant_approver_gets_not_found_and_an_audit_event(svc, apr, clock, tenant, org):
     a = apr.request(org["req"].tok, action())
     other = svc.create_tenant("Other")
@@ -300,7 +319,7 @@ def test_apr08_cross_tenant_approver_gets_not_found_and_an_audit_event(svc, apr,
     before = audit_rows(tenant, a.id)
     missing = uuid.uuid4()
     assert code_of(apr.decide, outsider.tok, a.id, True, a.action_hash) == "NOT_FOUND"
-    assert code_of(apr.decide, outsider.tok, missing, True, a.action_hash) == "NOT_FOUND"  # indistinguishable
+    assert code_of(apr.decide, outsider.tok, missing, True, a.action_hash) == "NOT_FOUND"  # the same answer
     assert code_of(apr.decide, outsider.tok, "not-a-uuid", True, a.action_hash) == "NOT_FOUND"
     assert code_of(apr.get, outsider.tok, a.id) == "NOT_FOUND"
     assert code_of(apr.cancel, outsider.tok, a.id) == "NOT_FOUND"
@@ -320,11 +339,11 @@ def test_get_is_for_the_requester_and_approvers_only(svc, apr, clock, tenant, or
     a = apr.request(org["req"].tok, action())
     assert apr.get(org["req"].tok, a.id).action_hash == a.action_hash
     assert apr.get(org["mgr"].tok, a.id).action == action()
-    assert code_of(apr.get, org["op"].tok, a.id) == "FORBIDDEN"  # production: an operator may not decide it
+    assert code_of(apr.get, org["op"].tok, a.id) == "FORBIDDEN"  # an operator may not decide in production
     assert code_of(apr.get, Person(svc, tenant, "EMPLOYEE").tok, a.id) == "FORBIDDEN"
 
 
-# ---- APR-11 ----------------------------------------------------------------------------------------------------
+# The action was changed after the yes
 def test_apr11_changed_arguments_after_approval_need_a_new_approval(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
     apr.decide(org["mgr"].tok, a.id, True, a.action_hash)
@@ -336,11 +355,11 @@ def test_apr11_changed_arguments_after_approval_need_a_new_approval(apr, org, te
     assert state(a.id) == ("APPROVED", org["mgr"].id, False)
     assert ("APPROVAL_USE_DENIED", {"op": "CONSUME", "code": "HASH_MISMATCH"}) in audit_rows(tenant, a.id)
     assert apr.consume(tenant, a.id, action()).consumed_at is not None
-    b = apr.request(org["req"].tok, action(service="db"))  # the changed action goes through its own approval
+    b = apr.request(org["req"].tok, action(service="db"))  # the changed action needs its own yes
     assert b.action_hash != a.action_hash
 
 
-# ---- APR-12 ----------------------------------------------------------------------------------------------------
+# Taken back by the requester
 def test_apr12_cancelled_request_cannot_be_approved(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
     assert code_of(apr.cancel, org["mgr"].tok, a.id) == "FORBIDDEN"
@@ -351,12 +370,12 @@ def test_apr12_cancelled_request_cannot_be_approved(apr, org, tenant):
     assert state(a.id) == ("CANCELLED", None, False)
 
 
-# ---- MFA-06 ----------------------------------------------------------------------------------------------------
+# Risky actions need a fresh code
 @pytest.mark.parametrize("risk", ["HIGH", "CRITICAL"])
 def test_mfa06_high_and_critical_need_mfa_in_the_last_5_minutes(svc, apr, clock, org, risk):
     mgr = org["mgr"]
     a = apr.request(org["req"].tok, action(risk=risk))
-    age(mgr, "mfa_verified_at", FRESH_MINUTES + 1)  # MFA still valid, just not recent
+    age(mgr, "mfa_verified_at", FRESH_MINUTES + 1)  # the sign-in still counts, but the code is older than 5 minutes
     assert code_of(apr.decide, mgr.tok, a.id, True, a.action_hash) == "MFA_REQUIRED"
     assert state(a.id) == ("PENDING", None, False)
     mgr.tok = svc.verify_totp(mgr.tok, mgr.code(clock))  # a fresh TOTP check
@@ -372,7 +391,7 @@ def test_mfa06_low_and_medium_need_ordinary_mfa_only(apr, org, risk):
     assert apr.decide(mgr.tok, a.id, True, a.action_hash).status == "APPROVED"
 
 
-# ---- audit -----------------------------------------------------------------------------------------------------
+# The audit log
 def test_full_flow_is_audited_in_the_tenant_chain_and_the_chain_verifies(apr, org, tenant):
     a = apr.request(org["req"].tok, action())
     apr.decide(org["mgr"].tok, a.id, True, a.action_hash)
