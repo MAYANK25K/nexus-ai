@@ -37,6 +37,7 @@ CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 TOKEN = re.compile(r"[a-z0-9]+")
 EMBEDDER_ID = re.compile(r"^[a-z0-9][a-z0-9._:-]{0,79}$")
 
+
 # Chunking
 def clean_text(text: str) -> str:
     """Same line ends everywhere and no control characters. PostgreSQL refuses a text that contains a zero byte."""
