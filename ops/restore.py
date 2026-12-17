@@ -25,12 +25,18 @@ HEADER = ("# Restore log\n\nOne row per restore drill (OPS-02). Targets: recover
 CHECKED = ("app.documents", "app.jobs", "checkpoints.checkpoints", "checkpoints.checkpoint_blobs", "checkpoints.checkpoint_writes")
 
 
+def _require(condition: bool, message: str) -> None:
+    # Not the assert statement: `python -O` removes those, and then the drill would pass without checking anything.
+    if not condition:
+        raise AssertionError(message)
+
+
 def _check_isolation(database: str, plain, scoped) -> None:
     """Look at the copy with the role of the app: a tenant must see its own document and nobody else may."""
     failed = "row security does not isolate tenants after restore"
     with connect("nexus_app", os.environ["NEXUS_APP_PASSWORD"], database) as app:
         app.autocommit = True
-        assert app.execute("SELECT count(*) FROM documents").fetchone()[0] == 0, "no tenant context must see no rows"
+        _require(app.execute("SELECT count(*) FROM documents").fetchone()[0] == 0, "no tenant context must see no rows")
 
         def sees(tenant, user, document) -> bool:
             with app.transaction():
@@ -41,12 +47,12 @@ def _check_isolation(database: str, plain, scoped) -> None:
         stranger = uuid.uuid4()
         if plain:
             tenant, document = plain
-            assert sees(tenant, None, document) and not sees(stranger, None, document), failed
+            _require(sees(tenant, None, document) and not sees(stranger, None, document), failed)
         if scoped:
             tenant, document, member = scoped
-            assert sees(tenant, member, document) and not sees(stranger, member, document), failed
-            assert not sees(tenant, stranger, document) and not sees(tenant, None, document), \
-                "row security does not isolate departments after restore"
+            _require(sees(tenant, member, document) and not sees(stranger, member, document), failed)
+            _require(not sees(tenant, stranger, document) and not sees(tenant, None, document),
+                     "row security does not isolate departments after restore")
 
 
 def restore_drill(pg: PgSettings, backup_path: Path, private_pem: bytes, passphrase: str, log_path=None) -> dict:
@@ -64,16 +70,16 @@ def restore_drill(pg: PgSettings, backup_path: Path, private_pem: bytes, passphr
                 schema, name = table.split(".")
                 row = admin.execute("SELECT c.relrowsecurity, c.relforcerowsecurity FROM pg_class c JOIN pg_namespace n "
                                     "ON n.oid = c.relnamespace WHERE n.nspname = %s AND c.relname = %s", (schema, name)).fetchone()
-                assert row is not None, f"{table} missing after restore"
-                if schema == "app" or name == "checkpoints":
-                    assert row == (True, True), f"row security not forced on {table} after restore"
+                _require(row is not None, f"{table} missing after restore")
+                _require(row == (True, True), f"row security not forced on {table} after restore")
             result["documents"] = admin.execute("SELECT count(*) FROM app.documents").fetchone()[0]
             # A document of a department is hidden from colleagues outside it, so for that kind we need a member too.
             plain = admin.execute("SELECT tenant_id, id FROM app.documents WHERE department_id IS NULL LIMIT 1").fetchone()
             scoped = admin.execute(
                 "SELECT d.tenant_id, d.id, m.user_id FROM app.documents d JOIN app.department_members m "
                 "ON m.tenant_id = d.tenant_id AND m.department_id = d.department_id LIMIT 1").fetchone()
-        if result["documents"]:
+        result["isolation_checked"] = bool(plain or scoped)
+        if result["isolation_checked"]:
             _check_isolation(scratch, plain, scoped)
         result["ok"] = True
     finally:
@@ -85,9 +91,10 @@ def restore_drill(pg: PgSettings, backup_path: Path, private_pem: bytes, passphr
         if not log_path.exists():
             log_path.parent.mkdir(parents=True, exist_ok=True)
             log_path.write_text(HEADER, encoding="utf-8")
+        verdict = "PASS" if result["isolation_checked"] else "PASS, but no document to test the separation with"
         with open(log_path, "a", encoding="utf-8") as f:
             f.write(f"| {datetime.now(timezone.utc):%Y-%m-%d %H:%M} | {result['backup']} | {result['size']} | "
-                    f"{result['seconds']} | {len(CHECKED)} | PASS |\n")
+                    f"{result['seconds']} | {len(CHECKED)} | {verdict} |\n")
     return result
 
 

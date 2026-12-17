@@ -7,6 +7,7 @@ database container.
 import os
 import shutil
 import stat
+import subprocess
 import sys
 import time
 import uuid
@@ -21,7 +22,8 @@ from fake_alert_servers import FakeGitHub
 from ops import crypto
 from ops import pg as pg_module
 from ops.alerts import AlertChannel
-from ops.backup import check_backup_freshness, run_backup, write_backup
+from ops import backup as backup_module
+from ops.backup import check_backup_freshness, newest_backup, run_backup, write_backup
 from ops.pg import PgSettings
 from ops.restore import restore_drill
 
@@ -148,6 +150,41 @@ def test_ops06_failed_backup_alerts(gh, keys, tmp_path):
     assert gh.issues and "Backup failed" in gh.issues[0]["title"]
 
 
+def test_ops06_a_half_written_backup_does_not_count_as_fresh(tmp_path, monkeypatch):
+    def disk_full(fd):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(backup_module.os, "fsync", disk_full)
+    with pytest.raises(OSError):
+        write_backup(tmp_path, b"only the first half", datetime.now(timezone.utc))
+    assert newest_backup(tmp_path) is None and not list(tmp_path.iterdir())
+
+
+def test_ops06_a_file_with_an_impossible_date_does_not_stop_the_check(tmp_path):
+    (tmp_path / "nexus-99999999T999999Z.dump.enc").write_bytes(b"x")
+    assert newest_backup(tmp_path) is None
+
+
+def test_ops06_a_missing_public_key_alerts(gh, tmp_path, monkeypatch):
+    for name, value in {"NEXUS_BACKUP_PUBLIC_KEY": str(tmp_path / "gone.pem"), "NEXUS_BACKUP_DIR": str(tmp_path / "out"),
+                        "NEXUS_ALERT_GITHUB_REPO": "o/r", "NEXUS_ALERT_GITHUB_TOKEN": "t", "NEXUS_ALERT_GITHUB_API": gh.url,
+                        "NEXUS_ALERT_SMTP_HOST": ""}.items():
+        monkeypatch.setenv(name, value)
+    with pytest.raises(FileNotFoundError):
+        backup_module.main(["backup", "run"])
+    assert "Backup failed" in gh.issues[0]["title"]
+
+
+def test_keygen_never_replaces_a_key(tmp_path, monkeypatch):
+    monkeypatch.setattr(backup_module.getpass, "getpass", lambda prompt: "pw")
+    backup_module.main(["backup", "keygen", str(tmp_path)])
+    public = (tmp_path / "backup_public.pem").read_bytes()
+    (tmp_path / "backup_private.pem").unlink()  # moved to a safe place, as the instructions say
+    with pytest.raises(SystemExit, match="already exists"):
+        backup_module.main(["backup", "keygen", str(tmp_path)])
+    assert (tmp_path / "backup_public.pem").read_bytes() == public and not (tmp_path / "backup_private.pem").exists()
+
+
 def test_ops06_a_backup_that_hangs_is_stopped_and_alerts(gh, keys, tmp_path, monkeypatch):
     """The fake pg_dump starts a second program that keeps the pipe open, as `docker compose exec` does."""
     sleeper = tmp_path / "sleeper.py"
@@ -231,3 +268,27 @@ def test_ops02_drill_detects_broken_department_isolation(pg, keys, department_do
         c.execute("DROP POLICY department_isolation ON app.documents")
     with pytest.raises(AssertionError, match="row security does not isolate departments"):
         drill_of(pg, keys, scratch_copy, tmp_path)
+
+
+@pytest.mark.parametrize("flags", [[], ["-O"]], ids=["normal", "optimised"])
+def test_ops02_drill_checks_every_table_also_with_python_O(pg, keys, seeded, scratch_copy, tmp_path, flags):
+    """python -O removes assert statements. The drill must still refuse a copy without row security."""
+    private, public = keys
+    with connect(pg.user, pg.password, scratch_copy) as c:
+        c.execute("ALTER TABLE checkpoints.checkpoint_blobs NO FORCE ROW LEVEL SECURITY")
+    path = write_backup(tmp_path, crypto.encrypt(pg.dump(scratch_copy), public), datetime.now(timezone.utc))
+    (tmp_path / "key.pem").write_bytes(private)
+    code = ("import sys; from pathlib import Path; from ops.pg import PgSettings; from ops.restore import restore_drill; "
+            "restore_drill(PgSettings.from_env(), Path(sys.argv[1]), Path(sys.argv[2]).read_bytes(), sys.argv[3])")
+    out = subprocess.run([sys.executable, *flags, "-c", code, str(path), str(tmp_path / "key.pem"), PASSPHRASE],
+                         capture_output=True, text=True, timeout=120, cwd=Path(__file__).resolve().parent.parent)
+    assert out.returncode != 0 and "row security not forced on checkpoints.checkpoint_blobs" in out.stderr
+
+
+def test_ops02_drill_says_so_when_there_was_nothing_to_test_the_separation_with(pg, keys, scratch_copy, tmp_path):
+    private, public = keys
+    with connect(pg.user, pg.password, scratch_copy) as c:
+        c.execute("TRUNCATE app.documents CASCADE")
+    path = write_backup(tmp_path, crypto.encrypt(pg.dump(scratch_copy), public), datetime.now(timezone.utc))
+    out = restore_drill(pg, path, private, PASSPHRASE, tmp_path / "log.md")
+    assert out["isolation_checked"] is False and "no document to test" in (tmp_path / "log.md").read_text()
