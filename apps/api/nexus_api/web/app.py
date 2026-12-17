@@ -346,7 +346,8 @@ def create_app(settings: WebSettings | None = None, svc: MfaService | None = Non
 
     @app.post("/auth/reauth", status_code=204)
     def reauth(body: PasswordIn, request: Request, info=Depends(policy(AUTHENTICATED))):
-        limited_secret(request, info, secret="password", action=lambda s: app.state.svc.reauthenticate(s, body.password))
+        limited_secret(request, info, secret="password",
+                       action=lambda s: app.state.svc.reauthenticate(s, body.password))
         return Response(status_code=204)
 
     @app.post("/auth/mfa-reset/{reset_id}/cancel", status_code=204)

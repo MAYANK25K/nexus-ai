@@ -149,7 +149,8 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         path = request.url.path
         # Checked before anything reads the body. Otherwise a stranger could fill our memory with one huge sign-in.
         if request.method in UNSAFE_METHODS and not UPLOAD.match(path) and not _length_ok(request.headers):
-            response = JSONResponse({"code": "FORM_TOO_LARGE" if is_page(path) else "REQUEST_TOO_LARGE"}, status_code=413)
+            code = "FORM_TOO_LARGE" if is_page(path) else "REQUEST_TOO_LARGE"
+            response = JSONResponse({"code": code}, status_code=413)
         elif await self._csrf_ok(request):
             response = await call_next(request)
         else:
