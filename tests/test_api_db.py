@@ -508,8 +508,7 @@ def test_reset_requests_are_rate_limited_per_ip(w):
 def _route_policies(app):
     found = {}
     for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+        assert isinstance(route, APIRoute), f"{route} cannot have a policy, so nobody would notice that it is open"
         names = [getattr(d.call, "policy", None) for d in route.dependant.dependencies]
         names = [n for n in names if n is not None]
         for method in route.methods:
