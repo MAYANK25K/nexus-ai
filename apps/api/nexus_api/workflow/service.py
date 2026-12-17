@@ -310,7 +310,8 @@ class WorkflowService:
         with connect("nexus_app", self._password) as c:
             c.autocommit = True
             try:
-                return Retriever(c, self._embedder or default_embedder()).search(info.tenant_id, info.user_id, query)
+                return Retriever(c, self._embedder or default_embedder()).search(info.tenant_id, info.user_id, query,
+                                                                                 words_only_ok=False)
             except KnowledgeError as exc:
                 if exc.code in ("FORBIDDEN", "NOT_A_MEMBER"):
                     return []

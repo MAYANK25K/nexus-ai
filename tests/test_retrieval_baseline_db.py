@@ -1,7 +1,4 @@
-"""The retrieval baseline tool runs on a real database and computes its numbers (not a quality threshold).
-
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
-"""
+"""The baseline tool runs and calculates correctly. This is not a test of how good the search is."""
 import json
 import sys
 from pathlib import Path

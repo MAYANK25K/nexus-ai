@@ -1,5 +1,5 @@
--- Phase 3 groundwork: uploaded files wait here, QUARANTINED, until the sandboxed parser has run (FILE-01, FILE-02).
--- Runs as nexus_owner (setup does SET ROLE before this file). No file content and no client file name is stored.
+-- One row per uploaded file. A file stays QUARANTINED until the parser has read it. The content is on disk, and the
+-- name the user gave it is not stored anywhere. Setup runs this file as nexus_owner.
 CREATE TABLE IF NOT EXISTS app.document_files (
     id          uuid PRIMARY KEY,
     tenant_id   uuid NOT NULL,
@@ -20,5 +20,5 @@ CREATE POLICY tenant_isolation ON app.document_files TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
--- No DELETE: a quarantined file's record stays for the audit trail.
+-- No DELETE on purpose: the record of an upload stays.
 GRANT SELECT, INSERT, UPDATE ON app.document_files TO nexus_app;

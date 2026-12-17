@@ -217,7 +217,7 @@ def test_a_broken_search_refuses_the_check_and_it_can_be_tried_again(s, problem,
 
 
 def test_somebody_who_may_not_read_runbooks_gets_no_evidence(s, monkeypatch):
-    def forbidden(*args):
+    def forbidden(*args, **kwargs):
         raise KnowledgeError("FORBIDDEN")
     monkeypatch.setattr(Retriever, "search", forbidden)
     assert investigate(s, report(s))["recommendation"] == "NO_EVIDENCE"

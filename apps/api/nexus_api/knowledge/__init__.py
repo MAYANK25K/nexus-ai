@@ -1,1 +1,1 @@
-"""Knowledge intake: safe upload validation (FILE-01) and quarantined parsing (FILE-02)."""
+"""The knowledge base: uploading documents safely, approving them and searching them."""

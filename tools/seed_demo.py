@@ -100,7 +100,7 @@ def main(argv=None) -> int:
     try:
         out = seed(args.tenant_name, args.email_domain, {k: v for k, v in given.items() if v})
     except (IdentityError, WeakPassword, KnowledgeError) as exc:
-        print(f"seed refused: {getattr(exc, 'code', None) or exc}", file=sys.stderr)
+        print(f"seed refused: {seed_runbook.explain(getattr(exc, 'code', None) or str(exc))}", file=sys.stderr)
         return 2
     except psycopg.OperationalError:
         print("Cannot reach the database. Is Docker Desktop running and the database started? "

@@ -1,11 +1,9 @@
--- Phase 3: departments, document versions and searchable chunks (RAG-01, RAG-02, RAG-03; threats T12, T15).
--- Runs as nexus_owner (setup creates the vector extension in schema app first, as the bootstrap superuser).
+-- Departments, document versions and the chunks that search reads.
+-- Setup runs this file as nexus_owner, after it has created the vector extension.
 --
--- Department isolation lives in the database: a RESTRICTIVE policy on documents, document_versions and chunks lets
--- nexus_app see or write a row only if the user named in app.user_id is a member of the row's department. The service
--- sets app.user_id from the validated session; it never sends a list of departments, so a bug that computes the wrong
--- list in Python cannot widen what the query returns. Foreign keys carry tenant_id and department_id, so a chunk can
--- never point at a version of another department or tenant.
+-- The database itself keeps departments apart. The application says who is asking (app.user_id), and the policies below
+-- look up the departments of that user. It never sends a list of departments, so a wrong list in Python cannot open
+-- anything. The foreign keys include tenant and department, so a chunk cannot belong to a version somewhere else.
 
 CREATE TABLE IF NOT EXISTS app.departments (
     id         uuid PRIMARY KEY,
@@ -16,7 +14,7 @@ CREATE TABLE IF NOT EXISTS app.departments (
     UNIQUE (tenant_id, id)
 );
 
--- A department member must be a member of the tenant (foreign key to memberships).
+-- Only members of the tenant can join a department. Whoever leaves the tenant leaves its departments too (CASCADE).
 CREATE TABLE IF NOT EXISTS app.department_members (
     tenant_id     uuid NOT NULL,
     department_id uuid NOT NULL,
@@ -28,8 +26,8 @@ CREATE TABLE IF NOT EXISTS app.department_members (
 );
 CREATE INDEX IF NOT EXISTS department_members_user ON app.department_members (tenant_id, user_id);
 
--- Documents gain a department. NULL is the pre-Phase-3 shape: such a document has no versions, no chunks and no
--- download (the composite keys below need a department), so it only shows a title inside its tenant.
+-- Documents from before this migration have no department. They cannot have versions or chunks, because the keys below
+-- need one, so the tenant sees their title and nothing else.
 ALTER TABLE app.documents ADD COLUMN IF NOT EXISTS department_id uuid;
 DO $$ BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'documents_department_fk') THEN
@@ -48,23 +46,24 @@ CREATE TABLE IF NOT EXISTS app.document_versions (
     status        text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'APPROVED', 'RETIRED')),
     content       text NOT NULL CHECK (length(content) BETWEEN 1 AND 5242880),
     sha256        text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
-    embedder      text NOT NULL CHECK (embedder ~ '^[a-z0-9][a-z0-9._:-]{0,79}$'),  -- search uses only its own model's vectors
+    embedder      text NOT NULL CHECK (embedder ~ '^[a-z0-9][a-z0-9._:-]{0,79}$'),  -- which model made the vectors
     file_id       uuid REFERENCES app.document_files (id),
-    author_id     uuid REFERENCES app.users (id),   -- NULL: imported by a platform tool (tools/seed_runbook.py)
+    author_id     uuid REFERENCES app.users (id),   -- NULL: imported by tools/seed_runbook.py
     approver_id   uuid REFERENCES app.users (id),
     approved_at   timestamptz,
     created_at    timestamptz NOT NULL DEFAULT now(),
     UNIQUE (document_id, version),
     UNIQUE (tenant_id, id, department_id),
     FOREIGN KEY (tenant_id, document_id, department_id) REFERENCES app.documents (tenant_id, id, department_id),
-    CHECK (approver_id IS NULL OR approver_id IS DISTINCT FROM author_id),  -- publication needs a second person (T15)
+    CHECK (approver_id IS NULL OR approver_id IS DISTINCT FROM author_id),  -- nobody approves their own text
     CHECK ((status = 'DRAFT') = (approver_id IS NULL AND approved_at IS NULL))
 );
--- At most one APPROVED version per document: approving a new one retires the old one in the same transaction.
+-- If two people approve two drafts of one document at the same moment, this index lets only one of them win.
 CREATE UNIQUE INDEX IF NOT EXISTS document_versions_one_approved ON app.document_versions (document_id)
     WHERE status = 'APPROVED';
 
--- Content, hash, author and placement never change; status only moves DRAFT -> APPROVED -> RETIRED. Holds for the owner too.
+-- What was approved must stay what people read: the text never changes and the status only moves forward. Grants do not
+-- bind the table owner, a trigger does.
 CREATE OR REPLACE FUNCTION app.document_versions_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.id <> OLD.id OR NEW.tenant_id <> OLD.tenant_id OR NEW.document_id <> OLD.document_id
@@ -87,7 +86,7 @@ DROP TRIGGER IF EXISTS document_versions_guard ON app.document_versions;
 CREATE TRIGGER document_versions_guard BEFORE UPDATE ON app.document_versions
     FOR EACH ROW EXECUTE FUNCTION app.document_versions_guard();
 
--- 768 dimensions: the deterministic test embedder and nomic-embed-text (the default Ollama model) both produce 768.
+-- 768 is the vector size of nomic-embed-text, and the built-in stand-in uses the same size.
 CREATE TABLE IF NOT EXISTS app.chunks (
     id                  uuid PRIMARY KEY,
     tenant_id           uuid NOT NULL,
@@ -103,7 +102,8 @@ CREATE TABLE IF NOT EXISTS app.chunks (
 );
 CREATE INDEX IF NOT EXISTS chunks_tsv ON app.chunks USING gin (tsv);
 CREATE INDEX IF NOT EXISTS chunks_scope ON app.chunks (tenant_id, department_id);
--- No approximate vector index on purpose: exact search inside the filtered set (SECURITY_ARCHITECTURE.md).
+-- No approximate vector index on purpose. Such an index picks its candidates before the filters run, so a user with few
+-- visible chunks could get almost no results. See docs/SECURITY_ARCHITECTURE.md.
 
 ALTER TABLE app.departments        ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.departments        FORCE ROW LEVEL SECURITY;
@@ -131,7 +131,8 @@ CREATE POLICY tenant_isolation ON app.chunks TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid)
     WITH CHECK (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
 
--- The department predicate (RAG-01, RAG-02). RESTRICTIVE: it is ANDed with tenant_isolation, never ORed.
+-- RESTRICTIVE matters here. PostgreSQL joins ordinary policies with OR, so a second ordinary policy would open the
+-- table further. A restrictive one must be true in addition to tenant_isolation.
 DROP POLICY IF EXISTS department_isolation ON app.documents;
 CREATE POLICY department_isolation ON app.documents AS RESTRICTIVE TO nexus_app
     USING (department_id IS NULL OR EXISTS (
@@ -163,8 +164,8 @@ CREATE POLICY department_isolation ON app.chunks AS RESTRICTIVE TO nexus_app
         WHERE dm.tenant_id = chunks.tenant_id AND dm.department_id = chunks.department_id
           AND dm.user_id = nullif(current_setting('app.user_id', true), '')::uuid));
 
--- Grants: no DELETE of versions or chunks (history stays for T15 recovery), chunks are write-once, and a version can
--- only change its status and approval columns.
+-- The application cannot delete versions or chunks, cannot change a chunk, and can change only the status and approval
+-- columns of a version. So the history is still there when a bad runbook has to be investigated.
 GRANT SELECT, INSERT ON app.departments TO nexus_app;
 GRANT SELECT, INSERT, DELETE ON app.department_members TO nexus_app;
 GRANT SELECT, INSERT ON app.document_versions TO nexus_app;

@@ -1,11 +1,11 @@
-"""Seed the demo's one approved runbook section into a tenant's department (Phase 3 MVP).
+"""Put the demo runbook into a department of a tenant, already approved.
 
     python tools/seed_runbook.py --tenant-id UUID --approver UUID [--department NAME] [--member UUID ...]
 
-The approver must be an ORG_ADMIN of the tenant (document.manage, department.manage). The department is created if it
-does not exist; the approver and every --member are added to it. The runbook version is imported with no author
-(a platform import) and approved by the approver, so the second-person rule holds. Every step is written to the
-tenant's audit chain. Running it again with the same text changes nothing. Connects as nexus_app (NEXUS_APP_PASSWORD).
+The approver must be an Org Admin of the tenant. A missing department is created, and the approver and every --member
+join it. The runbook has no author, because this tool imports it, so the rule "nobody approves their own text" still
+holds. Running it again changes nothing, unless NEXUS_EMBED_MODEL has changed. Search only finds text whose vectors
+come from the current model, so then the runbook is stored again.
 """
 import argparse
 import hashlib
@@ -20,7 +20,7 @@ from db.conn import connect_app, load_env  # noqa: E402
 from nexus_api.audit.chain import AuditKeys  # noqa: E402
 from nexus_api.knowledge.access import KnowledgeError, scope  # noqa: E402
 from nexus_api.knowledge.documents import KnowledgeService  # noqa: E402
-from nexus_api.knowledge.retrieval import clean_text  # noqa: E402
+from nexus_api.knowledge.retrieval import COLD_START_SECONDS, clean_text, default_embedder  # noqa: E402
 
 DEFAULT_DEPARTMENT = "Platform Operations"
 TITLE = "Runbook: Restarting payments-api in production"
@@ -47,8 +47,8 @@ After the restart
 
 def seed(conn, keys: AuditKeys, tenant_id: uuid.UUID, approver_id: uuid.UUID, department: str = DEFAULT_DEPARTMENT,
          members=(), service: KnowledgeService | None = None) -> dict:
-    """Idempotent. Returns the ids and whether a new version was created."""
-    svc = service or KnowledgeService(conn, keys)
+    """Safe to run again. Returns the ids and whether a new version was created."""
+    svc = service or KnowledgeService(conn, keys, default_embedder(COLD_START_SECONDS))
     with conn.transaction():
         scope(conn, tenant_id, approver_id)
         row = conn.execute("SELECT id FROM departments WHERE tenant_id = %s AND name = %s",
@@ -64,8 +64,9 @@ def seed(conn, keys: AuditKeys, tenant_id: uuid.UUID, approver_id: uuid.UUID, de
         current = None
         if doc:
             current = conn.execute("SELECT id FROM document_versions WHERE document_id = %s AND status = 'APPROVED' "
-                                   "AND sha256 = %s", (doc, hashlib.sha256(clean_text(RUNBOOK).encode()).hexdigest())
-                                   ).fetchone()
+                                   "AND sha256 = %s AND embedder = %s",
+                                   (doc, hashlib.sha256(clean_text(RUNBOOK).encode()).hexdigest(),
+                                    svc.embedder.model_id)).fetchone()
     if current:
         return {"department_id": dept, "document_id": doc, "version_id": current[0], "created": False}
     if doc is None:
@@ -73,6 +74,15 @@ def seed(conn, keys: AuditKeys, tenant_id: uuid.UUID, approver_id: uuid.UUID, de
     version = svc.add_version(tenant_id, None, doc, RUNBOOK, context_user=approver_id)
     svc.approve_version(tenant_id, approver_id, version)
     return {"department_id": dept, "document_id": doc, "version_id": version, "created": True}
+
+
+def explain(code: str) -> str:
+    """The code, and for a missing model also what to do about it."""
+    if code != "EMBEDDER_UNAVAILABLE":
+        return code
+    return (f"{code}\nThe embedding model did not answer. Is Ollama running? Try: ollama list\n"
+            "Is the model from NEXUS_EMBED_MODEL in that list? If not: ollama pull nomic-embed-text\n"
+            "Then run the same command again. Or remove NEXUS_EMBED_MODEL from .env to work without a model.")
 
 
 def main(argv=None) -> int:
@@ -88,7 +98,7 @@ def main(argv=None) -> int:
         try:
             out = seed(conn, AuditKeys.from_env(), args.tenant_id, args.approver, args.department, args.member)
         except KnowledgeError as exc:
-            print(f"seed refused: {exc.code}", file=sys.stderr)
+            print(f"seed refused: {explain(exc.code)}", file=sys.stderr)
             return 2
     print(" ".join(f"{k}={v}" for k, v in out.items()))
     return 0

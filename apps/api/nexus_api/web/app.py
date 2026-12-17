@@ -51,6 +51,8 @@ STATUS = {
     "BUDGET_ITERATIONS": 422, "BUDGET_TOOL_CALLS": 422, "BUDGET_TOKENS": 422,
     # the AI model gave no usable answer; nothing was proposed, and trying again is fine
     "MODEL_UNAVAILABLE": 503, "MODEL_OUTPUT_INVALID": 502, "ROUTE_NOT_ALLOWED": 502,
+    # the search found a row that this person may not see, and stopped itself
+    "LEAK_BLOCKED": 503,
 }
 
 

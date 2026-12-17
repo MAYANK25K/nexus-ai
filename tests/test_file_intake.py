@@ -1,6 +1,6 @@
-"""Phase 3 groundwork: FILE-01 (intake validation) and FILE-02 (quarantined parser), no database needed.
+"""Upload checks and the separate parser, without a database.
 
-Malicious files are built in memory. The parser tests run the real worker in a real subprocess.
+The hostile files are built in memory. The parser tests start the real worker process.
 """
 import io
 import os
@@ -15,6 +15,7 @@ import pytest
 from nexus_api.knowledge import intake
 from nexus_api.knowledge.intake import IntakeRejected, validate_upload
 from nexus_api.knowledge.parse import DOCX_MEDIA, MAX_TEXT_BYTES, parse_file
+from nexus_api.knowledge.retrieval import chunk_text
 
 W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 DOC = f'<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="{W}"><w:body>{{}}</w:body></w:document>'
@@ -46,7 +47,7 @@ def rejected(data, name="a.docx"):
     return err.value.code
 
 
-# ---------------------------------------------------------------- FILE-01
+# Checking an upload
 def test_file01_good_files_are_accepted_and_typed_from_bytes():
     assert validate_upload("héllo\nworld".encode(), "notes.txt").media_type == "text/plain"
     assert validate_upload(b"# Title", "runbook.md").media_type == "text/markdown"
@@ -163,6 +164,22 @@ def test_file01_zip_that_is_not_a_docx_or_is_broken():
     assert rejected(b"PK\x03\x04" + b"garbage" * 10) == "BAD_ARCHIVE"
 
 
+def test_file01_damaged_docx_is_refused_and_not_a_server_error():
+    broken = bytearray(docx())
+    at = broken.find(b"word/document.xml") + len("word/document.xml")
+    broken[at:at + 6] = b"\xff" * 6  # the compressed data itself is nonsense
+    assert rejected(bytes(broken)) == "BAD_ARCHIVE"
+    future = bytearray(docx())
+    struct.pack_into("<H", future, future.find(b"PK\x01\x02") + 6, 99)  # claims to need ZIP version 9.9
+    assert rejected(bytes(future)) == "BAD_ARCHIVE"
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_file01_only_the_compression_that_word_uses(method):
+    data = make_zip([("[Content_Types].xml", "<Types/>"), ("word/document.xml", DOC.format(paragraph("hello")), method)])
+    assert rejected(data) == "BAD_ARCHIVE"
+
+
 def test_file01_filenames_are_sanitised():
     assert intake.sanitize_filename("../../etc/passwd") == "passwd"
     assert intake.sanitize_filename("C:\\Users\\x\\a b<>.docx") == "a_b__.docx"
@@ -193,7 +210,7 @@ def test_file01_upload_dir_fails_closed(monkeypatch, tmp_path):
     assert intake.upload_dir() == tmp_path
 
 
-# ---------------------------------------------------------------- FILE-02 (real subprocess)
+# Reading a file in a separate process
 def stored(tmp_path, data):
     path = tmp_path / f"{uuid.uuid4()}.quarantine"
     path.write_bytes(data)
@@ -204,7 +221,26 @@ def test_file02_text_and_docx_parse_in_a_subprocess(tmp_path):
     assert parse_file(stored(tmp_path, "héllo\nworld".encode()), "text/plain").text == "héllo\nworld"
     body = paragraph("First") + "<w:p><w:r><w:t>Se</w:t></w:r><w:r><w:tab/><w:t>cond</w:t></w:r></w:p>"
     result = parse_file(stored(tmp_path, docx(body)), DOCX_MEDIA)
-    assert result.ok and result.text == "First\nSe\tcond"
+    assert result.ok and result.text == "First\n\nSe\tcond"
+
+
+def test_file02_text_box_is_read_once(tmp_path):
+    box = f"<w:r><w:pict><w:txbxContent>{paragraph('in the box')}</w:txbxContent></w:pict></w:r>"
+    body = f"<w:p><w:r><w:t>before </w:t></w:r>{box}<w:r><w:t>after</w:t></w:r></w:p>"
+    assert parse_file(stored(tmp_path, docx(body)), DOCX_MEDIA).text == "before after\n\nin the box"
+
+
+def test_file02_paragraphs_inside_paragraphs_do_not_multiply_the_text(tmp_path):
+    body = "<w:p>" * 100 + "<w:r><w:t>" + "x" * 100_000 + "</w:t></w:r>" + "</w:p>" * 100
+    result = parse_file(stored(tmp_path, docx(body)), DOCX_MEDIA)  # once per level would be 10 MB, over the limit
+    assert result.ok and result.text.count("x") == 100_000
+
+
+def test_file02_word_paragraphs_are_not_cut_in_the_middle(tmp_path):
+    sentence = "Step {} of the runbook ends with a full stop."
+    text = parse_file(stored(tmp_path, docx("".join(paragraph(sentence.format(i)) for i in range(80)))), DOCX_MEDIA).text
+    chunks = chunk_text(text)
+    assert len(chunks) > 1 and all(c.startswith("Step ") and c.endswith("stop.") for c in chunks)
 
 
 def test_file02_hanging_parser_times_out_and_is_killed(tmp_path):
@@ -238,11 +274,18 @@ def test_file02_exit_zero_with_invalid_utf8_is_a_failure(tmp_path):
     assert parse_file(stored(tmp_path, b"x"), "text/plain", command=[sys.executable, "-I", "-c", prog]).code == "PARSE_CRASH"
 
 
-def test_file02_worker_runs_isolated():
-    # the worker is started with -I: a hostile PYTHONPATH and environment are ignored
-    prog = "import sys; sys.stdout.write(str(sys.flags.isolated))"
-    result = parse_file(__file__, "text/plain", command=[sys.executable, "-I", "-c", prog])
-    assert result.ok and result.text == "1"
+def test_file02_worker_runs_isolated(tmp_path, monkeypatch):
+    (tmp_path / "zipfile.py").write_text("raise SystemExit(0)")  # would replace the real module if PYTHONPATH counted
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    assert parse_file(stored(tmp_path, docx()), DOCX_MEDIA).text == "hello"
+
+
+def test_file02_worker_gets_no_passwords_or_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv("NEXUS_AUDIT_KEY", "not-for-the-parser")
+    monkeypatch.setenv("POSTGRES_PASSWORD", "not-for-the-parser")
+    prog = "import os; print(*(n for n in os.environ if n.upper().startswith(('NEXUS_', 'POSTGRES_'))), len(os.environ) > 0)"
+    result = parse_file(stored(tmp_path, b"x"), "text/plain", command=[sys.executable, "-I", "-c", prog])
+    assert result.ok and result.text.strip() == "True"
 
 
 @pytest.mark.parametrize("xml, code", [

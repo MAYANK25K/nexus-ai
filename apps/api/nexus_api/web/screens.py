@@ -67,6 +67,7 @@ MESSAGES = {
     "MODEL_UNAVAILABLE": "The AI model is not available. Nothing was proposed. Try again later.",
     "MODEL_OUTPUT_INVALID": "The AI model gave an answer we could not use. Nothing was proposed. Try again.",
     "ROUTE_NOT_ALLOWED": "The AI model chose a route that is not allowed. Nothing was proposed.",
+    "LEAK_BLOCKED": "The search stopped itself, because it met a text that you may not see. Please tell an administrator.",
     "BUDGET_ITERATIONS": "This request used up its step limit and was stopped on purpose.",
     "BUDGET_TOOL_CALLS": "This request used up its limit of service calls and was stopped on purpose.",
     "BUDGET_TOKENS": "This request used up its size limit and was stopped on purpose.",

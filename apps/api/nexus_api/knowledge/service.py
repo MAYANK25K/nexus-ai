@@ -1,6 +1,8 @@
-"""Upload flow: validate, quarantine, parse, record, audit. Tenant rows go through nexus_app under forced RLS; every
-status change and its audit event commit in one transaction. Parsing runs outside any transaction (it can take up to
-the timeout) and the status update only applies to a file that is still QUARANTINED."""
+"""The way of an uploaded file: check it, put it in quarantine, read its text, record what happened.
+
+A status change and its audit event are saved together or not at all. Reading the file takes up to 20 seconds, so it
+runs outside any transaction.
+"""
 import hashlib
 import uuid
 from dataclasses import dataclass
@@ -25,13 +27,13 @@ def _scope(conn, tenant_id: uuid.UUID) -> None:
 
 class FileIntake:
     def __init__(self, conn, keys: chain.AuditKeys, directory: Path | None = None):
-        """conn: a nexus_app connection with autocommit on. directory defaults to NEXUS_UPLOAD_DIR (fails closed)."""
+        """conn must be a nexus_app connection with autocommit on. Without a directory, NEXUS_UPLOAD_DIR is used."""
         self.conn, self.keys = conn, keys
         self.directory = Path(directory) if directory is not None else upload_dir()
 
     def accept(self, tenant_id: uuid.UUID, actor_id: uuid.UUID | None, filename, data: bytes, *,
                document_id: uuid.UUID | None = None) -> UploadResult:
-        """document_id (optional) is recorded in the audit event, so an upload can be traced to the document it was for."""
+        """Store the file in quarantine, or record why it was refused. document_id only goes into the audit event."""
         link = {"document_id": document_id} if document_id is not None else {}
         file_id = uuid.uuid4()
         sha = hashlib.sha256(data if isinstance(data, (bytes, bytearray)) else b"").hexdigest()
@@ -48,7 +50,7 @@ class FileIntake:
                              target_type="document_file", target_id=file_id,
                              payload={"code": rejected.code, "size": size, **link})
             return UploadResult(file_id, "REJECTED", rejected.code)
-        path = write_quarantined(self.directory, file_id, bytes(data))  # file first: a row never points at nothing
+        path = write_quarantined(self.directory, file_id, bytes(data))  # before the row: no row without a file
         try:
             with self.conn.transaction():
                 _scope(self.conn, tenant_id)
@@ -66,7 +68,7 @@ class FileIntake:
 
     def parse(self, tenant_id: uuid.UUID, actor_id: uuid.UUID | None, file_id: uuid.UUID, *,
               timeout: float = DEFAULT_TIMEOUT, command=None) -> ParseResult:
-        """Parse a QUARANTINED file in a subprocess. On any failure the file stays QUARANTINED with a reason code."""
+        """Read a quarantined file. If that fails for any reason, it stays in quarantine and the reason is recorded."""
         with self.conn.transaction():
             _scope(self.conn, tenant_id)
             row = self.conn.execute("SELECT sha256, media_type, status FROM document_files WHERE id = %s",
@@ -80,9 +82,10 @@ class FileIntake:
         except OSError:
             actual = None
         if actual != sha:
-            result = ParseResult(False, "FILE_CHANGED")  # missing or altered since intake: never parse it
+            result = ParseResult(False, "FILE_CHANGED")  # gone, or not the bytes we checked
         else:
             result = parse_file(path, media_type, timeout=timeout, command=command)
+        # Reading took seconds without a lock. Someone may have rejected the file meanwhile, so check the status again.
         with self.conn.transaction():
             _scope(self.conn, tenant_id)
             if result.ok:
