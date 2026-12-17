@@ -25,6 +25,7 @@ what we learned, and how you can use it in your own project.
 | 14 | A page that works is not yet a page that is easy |
 | 15 | Saying what is missing builds trust |
 | 16 | A real AI does fall for tricks. Plan for it |
+| 17 | An AI assistant is fast. Rules make it useful |
 
 ## About AI
 
@@ -278,6 +279,22 @@ works on the model, and the code still refuses it.
 
 **Use it.** Test your controls with a model that really makes mistakes, not only with one that behaves. And when you change
 an instruction, ask the same questions before and after, and count.
+
+## And one about how we worked
+
+### 17. An AI assistant is fast. Rules make it useful
+
+**What happened.** This project was built with Claude Code, an AI assistant that writes code. It wrote most of the code in
+days, not months. But fast also means that mistakes come fast. So the rules went into [one file](../CLAUDE.md) that the
+assistant reads each time: how to make a change, which checks have to pass, what is in the plan and what is not, and that
+missing things have to be written down. The assistant followed the rules, and the first portals still were not good.
+A person had to try them to see that (lesson 14).
+
+**What we learned.** The prompt for one task matters less than the rules for all tasks. And a person still has to say what
+to build, where the limits are, and when the result is not good enough.
+
+**Use it.** Write down what "done" means before you let an assistant start. Ask for proof, for example a test that you have
+seen fail. Then try the result yourself.
 
 ## The one sentence to remember
 

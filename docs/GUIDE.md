@@ -321,6 +321,10 @@ The plan came first, then the security, then the features, and the nice screens 
 | 15 to 16 | Documents and search, AI steps behind the same controls, signed copies, safe logs (`v1.0.0-mvp`) | The AI comes last, into a place that is already safe |
 | 16 | The five portals, then a full redesign after the first trial | Only a person who uses it can say if it is easy |
 
+Mayank built it with Claude Code, an AI assistant that writes code. Mayank set the goal, the limits and the rules, tried
+the result and sent it back when it was not good enough. Claude Code wrote most of the code, tests and documents under
+[those rules](../CLAUDE.md). That is why the dates above are days and not months.
+
 The rule for the thin path was: **"Stub the intelligence, never the controls."** It means: the AI may be fake in the
 beginning, but the approval, the access rules and the record must be real from the first day.
 

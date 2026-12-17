@@ -2,7 +2,7 @@
 
 Date: 6 Dec 2026. This is the sign-off list from before any code was written, kept as a record. "Nothing below is implemented" was true that day; what is built now, with proof, is in PROJECT_STATUS.md. "Documented" means written and cross-checked for consistency, not built.
 
-## A. Your seven refinements
+## A. The seven refinements
 | # | Request | Where it is answered | State |
 |---|---|---|---|
 | 1 | Checkpoint isolation decided, proven by tests before persistent checkpoints | SECURITY_ARCHITECTURE.md (checkpoints), SECURITY_DECISIONS.md D-01, tests CKPT-01 to 08. Accepted-risk path removed; fallback decided | Documented. Spike result still to come in Phase 1 |

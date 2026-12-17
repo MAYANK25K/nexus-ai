@@ -3,7 +3,7 @@
 Status: written at the end of Phase 0 as a handoff and updated on 16 Dec 2026. The first two sections now describe the project as it is. The UI sections are history: they explain where the portal design came from.
 
 ## Where to start
-Read README.md, then docs/GUIDE.md, then docs/PROJECT_STATUS.md (what is built, with links, and what is not). The decisions are in docs/SECURITY_DECISIONS.md. The rules for working on the project are in CLAUDE.md.
+Read README.md, then docs/GUIDE.md, then docs/PROJECT_STATUS.md (what is built, with links, and what is not). The decisions are in docs/SECURITY_DECISIONS.md. The project is built with Claude Code as an AI assistant; the rules for that work are in CLAUDE.md.
 
 ## Who and what
 - Owner: Mayank (GitHub MAYANK25K), a full-stack JavaScript developer (React, Next.js, Node, Python, PostgreSQL). Wants things **explained**: why each step is done, beginner-readable code, tests, and PROJECT_STATUS.md kept current.
@@ -26,7 +26,7 @@ Requester is never the approver; fresh MFA within 5 minutes; payload hash lock (
 
 ## UI direction: what the owner said, in order (history)
 1. Does NOT want generic "AI slop" UI. Wants it to suit the IT-operations use case, with real usability.
-2. **Liked the 9 "Docket" images** (`design/liked_9_docket_images/`): every role page, light paper for information and a dark panel for actions with consequences. Palette: BG #EDF0F4, PAPER #FFFFFF, INK #141C2B, MUTE #4F5B6E, LINE #D5DCE5, BLUE #1D4ED8, RED #B3202F, GREEN #12694A, AMBER #7A4D00; dark #18223A. **Fonts: Figtree (body), Red Hat Display (headings), Red Hat Mono (data).** The user wants these back.
+2. **Liked the 9 "Docket" images** (`design/liked_9_docket_images/`): every role page, light paper for information and a dark panel for actions with consequences. Palette: BG #EDF0F4, PAPER #FFFFFF, INK #141C2B, MUTE #4F5B6E, LINE #D5DCE5, BLUE #1D4ED8, RED #B3202F, GREEN #12694A, AMBER #7A4D00; dark #18223A. **Fonts: Figtree (body), Red Hat Display (headings), Red Hat Mono (data).**
 3. Liked the **flight-strip** idea (queue as strips with risk bar and time-left) and the **three futures** idea (Approve / Reject / Do nothing on one time axis, with an expiry line). See `design/flight_strips_and_three_futures/`.
 4. Wants **separate portals** per role in production: Employee, IT, Manager are never on the same page.
 5. Latest direction: **practical, more information from less content, not cluttered, easy for the end user, still elegant.**
@@ -36,8 +36,5 @@ Requester is never the approver; fresh MFA within 5 minutes; payload hash lock (
 ## Known gaps in the old prototypes
 Static demo data; three files do not share state (a "Prototype only" bar simulates the other roles); other strip rows are placeholders; no phone layout for the manager; no keyboard or screen-reader testing; no tablet width. The failure lines in "three futures" are goals, not predictions, and the product must label them that way.
 
-## Working style the owner likes
-Lead with the answer; short, plain language; explain why; show multiple options when choosing a design; be honest about limits; do not drag planning on. Reviews from other AI tools are sometimes pasted in for a second opinion.
-
 ## Rebuilding the old prototypes
-These are the first clickable files in `design/portals/`, not the real portals (those are in `apps/web`). `design/portal_source/build.py` embeds fonts from `@fontsource/figtree`, `@fontsource/red-hat-display`, `@fontsource/red-hat-mono` (npm). Run `python3 build.py nexus-manager:"NEXUS Approvals":manager.js` after fixing the font path inside the script. The built HTML files in `design/portals/` already work on their own.
+These are the first clickable files in `design/portals/`, not the real portals (those are in `apps/web`). `design/portal_source/build.py` embeds fonts from `@fontsource/figtree`, `@fontsource/red-hat-display`, `@fontsource/red-hat-mono` (npm). Run `python3 build.py nexus-manager:"NEXUS Approvals":manager.js` after `npm i` of these three packages in that folder. The built HTML files in `design/portals/` already work on their own.
