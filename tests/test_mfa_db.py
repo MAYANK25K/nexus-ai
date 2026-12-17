@@ -242,6 +242,35 @@ def test_auth03_mfa03_recovery_code_works_once_and_suspends_flagged_permissions(
         svc.use_recovery_code(p.tok, old_codes[1])  # never used, but it belonged to the old phone
 
 
+def test_starting_again_while_a_code_is_checked_cannot_swap_the_phone(svc, clock, tenant):
+    """Two windows: one confirms the phone while the other asks for a new QR code. The phone that was confirmed must be
+    the one that works afterwards, otherwise the user is locked out."""
+    p = Person(svc, tenant, "MANAGER")
+    second = svc.create_session(p.id, tenant)
+    p.secret = base64.b32decode(svc.begin_enrollment(p.tok)[0])
+    check, answers = svc._matching_step, []
+
+    def start_again():
+        try:
+            answers.append(svc.begin_enrollment(second))
+        except IdentityError as exc:
+            answers.append(str(exc))
+    other = threading.Thread(target=start_again)
+
+    def check_and_let_the_other_window_in(*args):
+        step = check(*args)
+        other.start()
+        other.join(timeout=1)
+        return step
+    svc._matching_step = check_and_let_the_other_window_in
+    tok, _ = svc.confirm_enrollment(p.tok, p.code(clock))
+    other.join(timeout=10)
+    svc._matching_step = check
+    assert answers == ["MFA_ALREADY_ENROLLED"]
+    clock.t += 30
+    assert svc.verify_totp(tok, p.code(clock))
+
+
 def test_recovery_code_of_another_user_is_refused(svc, clock, tenant):
     a, b = Person(svc, tenant, "MANAGER").enroll(clock), Person(svc, tenant, "MANAGER").enroll(clock)
     with pytest.raises(IdentityError, match="MFA_INVALID"):

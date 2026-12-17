@@ -185,6 +185,8 @@ class MfaService(SessionService):
         info = self._session(raw)
         codes = [new_recovery_code() for _ in range(RECOVERY_CODES)]
         with self._conn() as c, c.transaction():
+            # Locked, so that asking for a new QR code in another window cannot swap the secret after the check.
+            c.execute("SELECT 1 FROM mfa_factors WHERE user_id = %s FOR UPDATE", (info.user_id,))
             step = self._matching_step(c, info.user_id, code, "PENDING")
             if step is None or c.execute(
                     "UPDATE mfa_factors SET status = 'ACTIVE', activated_at = now(), last_used_step = %s "
