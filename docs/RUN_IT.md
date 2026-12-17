@@ -195,6 +195,8 @@ data of Acme. You need only steps 1 to 8 for it, and Docker Desktop has to be op
 
 Read what is on the screen, then press Enter for the next step.
 
+Want to see it on the website first? The [README](../README.md#two-companies-in-one-nexus) has pictures of both companies.
+
 | Step | What happens | What you should see |
 |---|---|---|
 | 1 | Two companies are created, each with three people, one document and one incident | Both incidents are in **one** table |
