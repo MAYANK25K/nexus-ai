@@ -150,8 +150,8 @@ NEXUS recalculates the whole record and compares it with signed copies that are 
 
 ![People and access](images/11-admin.png)
 
-Sam can change a role or reset a lost sign-in code. A reset takes 24 hours, and the person is able to cancel it. If an
-attacker asks for a reset, there is a full day to notice.
+Sam can change a role or reset a lost sign-in code. A reset takes 24 hours, and until then an admin
+can cancel it. If an attacker asks for a reset, there is a full day to notice.
 
 ### On a phone
 

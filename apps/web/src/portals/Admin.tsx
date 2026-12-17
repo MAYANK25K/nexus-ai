@@ -103,14 +103,14 @@ function Change({ p, onChanged, onClose }: { p: Person; onChanged: () => Promise
         <button type="button" aria-pressed={what === 'role'} onClick={() => setWhat('role')}>Change role</button>
       </div>
       {what === 'reset' && p.reset_id ? <>
-        <Note tone="amb"><b>A reset is running.</b> It takes effect {when(p.reset_effective_at)}. {name} can cancel it too.</Note>
+        <Note tone="amb"><b>A reset is running.</b> It takes effect {when(p.reset_effective_at)}. Until then it can be cancelled here.</Note>
         <button type="button" className="btn" disabled={busy} onClick={cancel}>Cancel the reset</button></>
         : what === 'reset' && !p.mfa
           ? <p>{name} has no sign-in code yet, so there is nothing to reset. It is set up at the next sign-in.</p>
           : <form onSubmit={submit}>
             <dl className="answers">{what === 'reset' ? <>
               <dt>Takes effect</dt><dd>In 24 hours, not now</dd>
-              <dt>Can cancel</dt><dd>{name}, or any Org Admin, before then</dd>
+              <dt>Can cancel</dt><dd>Any Org Admin, on this page, before then</dd>
               <dt>Afterwards</dt><dd>{name} is signed out and must set up a new code</dd></>
               : <><dt>Takes effect</dt><dd>At once. {name} is signed out everywhere</dd></>}
               <dt>Recorded</dt><dd>In the audit record, with your name</dd></dl>

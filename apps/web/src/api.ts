@@ -94,6 +94,8 @@ const MESSAGES: Record<string, string> = {
   RESET_PENDING: 'A reset is already running for this person.',
   INPUT_INVALID: 'Something in the form is not valid. Check it and try again.',
   SERVER_ERROR: 'The server had a problem. Check the state before trying again.',
+  INTERNAL_ERROR: 'The server had a problem. Check the state before trying again.',
+  REQUEST_TOO_LARGE: 'This is too long to send. Please shorten the text.',
 }
 
 export function explain(error: unknown): string {

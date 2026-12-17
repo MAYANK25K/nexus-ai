@@ -26,6 +26,9 @@ Frequency: on the development stack in Phase 1, before every release, and at lea
 2. Run migrations check, RLS-DB and AUD-01, and `tools/verify_audit_anchors.py --database <scratch>` against the anchors (AUD-08, D-35).
 3. Compare row counts with the source and record elapsed time.
 4. Destroy the scratch environment and record the result in `docs/ops/restore-log.md`.
+
+The tool `ops/restore.py` does steps 1 and 4 and checks the tables and their row security. It deletes its copy at the end, so steps 2 and 3 need a restore by hand.
+
 Once a quarter the private key's recovery is tested too: a person who holds only the offline copy must be able to decrypt a test backup.
 
 ## Secret rotation
