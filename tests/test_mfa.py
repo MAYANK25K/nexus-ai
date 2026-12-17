@@ -1,4 +1,4 @@
-"""Phase 2, step 3: TOTP maths, secret encryption, recovery code format and MFA-09 (golden list). No database."""
+"""The parts of the phone code that need no database: the maths, the encryption, recovery codes and permissions."""
 import secrets
 import uuid
 
@@ -6,8 +6,8 @@ import pytest
 
 from nexus_api.identity import mfa, permissions
 
-# Reviewed catalog (MFA-09): EVERY permission with its requires_mfa flag. Any new permission, flagged or not, fails
-# this test until someone adds it here, so a privileged permission cannot slip in unflagged. Changes need a security review.
+# A hand-written second copy of permissions.py. Whoever adds a permission has to come here too and decide whether it
+# needs the phone code. Do not import it from there, that would make the test pointless.
 GOLDEN = {
     "incident.report": False, "incident.read_own": False, "knowledge.read": False, "incident.read": False,
     "incident.investigate": False, "action.request": False,
@@ -19,7 +19,7 @@ GOLDEN = {
 
 
 def test_totp_matches_rfc6238_vectors():
-    # RFC 6238 appendix B, SHA-1, 8 digits, secret "12345678901234567890"
+    # The examples from RFC 6238, appendix B. They use 8 digits.
     secret = b"12345678901234567890"
     for t, want in ((59, "94287082"), (1111111109, "07081804"), (1111111111, "14050471"),
                     (1234567890, "89005924"), (2000000000, "69279037"), (20000000000, "65353130")):
@@ -35,7 +35,7 @@ def test_secret_encryption_is_bound_to_key_and_user():
     with pytest.raises(ValueError):
         mfa.decrypt_secret(secrets.token_bytes(32), user, blob)  # wrong key
     with pytest.raises(ValueError):
-        mfa.decrypt_secret(key, uuid.uuid4(), blob)  # ciphertext copied onto another user
+        mfa.decrypt_secret(key, uuid.uuid4(), blob)  # copied onto another user's row
     tampered = bytearray(blob)
     tampered[-1] ^= 1
     with pytest.raises(ValueError):
@@ -46,7 +46,7 @@ def test_recovery_codes_are_long_random_and_normalized():
     codes = {mfa.new_recovery_code() for _ in range(200)}
     assert len(codes) == 200
     code = codes.pop()
-    assert len(mfa.normalize_recovery_code(code)) == 20  # 20 base32 characters = 100 bits
+    assert len(mfa.normalize_recovery_code(code)) == 20  # 5 bits per character, so 100 bits
     assert mfa.recovery_digest(code) == mfa.recovery_digest(code.lower().replace("-", " "))
 
 

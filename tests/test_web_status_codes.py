@@ -1,4 +1,4 @@
-"""Error codes map to the HTTP status a client can act on. Golden table: change it on purpose, never by accident."""
+"""Programs that use the API rely on these HTTP statuses, so a change here has to be made on purpose."""
 import pytest
 
 from nexus_api.web.app import STATUS

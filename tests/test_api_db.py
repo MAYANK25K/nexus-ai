@@ -1,6 +1,7 @@
-"""Phase 2, step 4: the HTTP API. AUTH-02, AUTH-04, AUTHZ-01, AUTHZ-03, RLS-API, WEB-01, WEB-03, SESS-01 over HTTP.
+"""Sign-in, access rules and browser protection, tested through real HTTP requests against a real database.
 
-Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+When you add a route, put it into GOLDEN_ROUTES and SAMPLE below. The ids in the test names (auth04, web01) are
+explained in docs/SECURITY_TEST_PLAN.md. Without a database these tests are skipped, unless REQUIRE_DB=1 is set.
 """
 import base64
 import os
@@ -19,13 +20,13 @@ from nexus_api.identity import permissions
 from nexus_api.identity.mfa import MfaService, totp
 from nexus_api.identity.sessions import digest
 from nexus_api.web.app import AUTHENTICATED, PUBLIC, create_app
-from nexus_api.web.security import SECURITY_HEADERS, SESSION_COOKIE, WebSettings
+from nexus_api.web.security import MAX_FORM_BYTES, SECURITY_HEADERS, SESSION_COOKIE, WebSettings
 
 ORIGIN = "https://app.nexus.test"
 PASSWORD = "correct horse battery staple"
 NEW_PASSWORD = "another long passphrase 42"
 
-# Reviewed list of every route and its policy (AUTHZ-01). A new route fails CI until it is added here on purpose.
+# Every route and who may call it, written by hand. If the program and this list differ, a test fails.
 GOLDEN_ROUTES = {
     ("GET", "/health"): PUBLIC,
     ("POST", "/auth/login"): PUBLIC,
@@ -47,14 +48,14 @@ GOLDEN_ROUTES = {
     ("GET", "/incidents/{incident_id}"): "incident.read_own",
     ("POST", "/incidents/{incident_id}/investigate"): "incident.investigate",
     ("POST", "/incidents/{incident_id}/request-action"): "action.request",
-    ("POST", "/incidents/{incident_id}/decision"): "incident.read",  # then the environment's decide permission
+    ("POST", "/incidents/{incident_id}/decision"): "incident.read",  # the approvals service checks the rest
     ("POST", "/departments"): "department.manage",
     ("POST", "/departments/{department_id}/members"): "department.manage",
     ("POST", "/documents"): "document.manage",
-    ("POST", "/documents/{doc_id}/upload"): "document.manage",  # then the document's department
-    ("POST", "/document-versions/{version_id}/approve"): "document.manage",  # then fresh MFA, not the author
+    ("POST", "/documents/{doc_id}/upload"): "document.manage",  # and a member of the document's department
+    ("POST", "/document-versions/{version_id}/approve"): "document.manage",  # and a fresh code, and not the author
     ("POST", "/knowledge/search"): "knowledge.read",
-    # reads for the React portals and the built files (Phase 6, D-38; tests/test_portals_db.py)
+    # the website and what it reads, see tests/test_portals_db.py
     ("GET", "/"): PUBLIC,
     ("GET", "/app/{path:path}"): PUBLIC,
     ("GET", "/incidents"): "incident.read_own",
@@ -63,7 +64,7 @@ GOLDEN_ROUTES = {
     ("GET", "/admin/users"): "user.manage",
     ("GET", "/audit/events"): "audit.read",
     ("POST", "/audit/check"): "audit.read",
-    # HTML screens (Phase 6, D-34; tests/test_screens_db.py)
+    # the plain pages, see tests/test_screens_db.py
     ("GET", "/ui/static/app.css"): PUBLIC,
     ("GET", "/ui/login"): PUBLIC,
     ("POST", "/ui/login"): PUBLIC,
@@ -79,10 +80,10 @@ GOLDEN_ROUTES = {
     ("GET", "/ui/incidents/{incident_id}"): "incident.read_own",
     ("POST", "/ui/incidents/{incident_id}/investigate"): "incident.investigate",
     ("POST", "/ui/incidents/{incident_id}/request-action"): "action.request",
-    ("POST", "/ui/incidents/{incident_id}/decision"): "incident.read",  # then a fresh TOTP and the decide permission
+    ("POST", "/ui/incidents/{incident_id}/decision"): "incident.read",  # and a fresh code
     ("GET", "/ui/approvals"): "incident.read",
 }
-# A request for each route that is valid apart from access, so an allowed caller gets past the policy.
+# A well-formed body for each route, so that a refusal in the tests can only come from the access rules.
 SAMPLE = {
     "/health": None, "/auth/login": {"email": "x@example.test", "password": "x"},
     "/auth/password/reset/request": {"email": "x@example.test"},
@@ -103,7 +104,7 @@ SAMPLE = {
     "/knowledge/search": {"query": "restart payments-api"},
     "/incidents/{incident_id}/detail": None, "/services": None, "/admin/users": None, "/audit/events": None,
     "/audit/check": None,
-    # pages take forms; the matrix sends these as JSON, which a page reads as an empty form (access is all it tests)
+    # pages expect a form and treat anything else as an empty one, which is enough to test access
     "/ui/static/app.css": None, "/ui/login": None, "/ui/logout": None, "/ui/mfa": None, "/ui/mfa/enroll": None,
     "/ui/mfa/enroll/confirm": None, "/ui/": None, "/ui/incidents/new": None, "/ui/incidents": None,
     "/ui/incidents/{incident_id}": None, "/ui/incidents/{incident_id}/investigate": None,
@@ -113,7 +114,7 @@ SAMPLE = {
 
 
 def code_of(r):
-    """The stable error code of a JSON answer, or of an HTML page (shown as text in #error-code)."""
+    """The error code in a JSON answer or on an HTML error page."""
     if r.headers.get("content-type", "").startswith("application/json"):
         return r.json().get("code") if isinstance(r.json(), dict) else None
     found = re.search(r'id="error-code">([A-Z0-9_]+)<', r.text)
@@ -121,6 +122,8 @@ def code_of(r):
 
 
 class Clock:
+    """A clock the tests turn by hand, so nobody has to wait 30 seconds for the next phone code."""
+
     def __init__(self):
         self.t = float(int(time.time()) // 30 * 30 + 5)
 
@@ -145,6 +148,8 @@ def env():
 
 
 class World:
+    """One running app with an organisation. `mail` collects the reset links that would have been sent."""
+
     def __init__(self, env_name="ci"):
         self.clock = Clock()
         self.svc = MfaService(mfa_key=secrets.token_bytes(32), clock=self.clock)
@@ -164,6 +169,9 @@ class World:
 
 
 class Browser:
+    """Keeps the cookie and the CSRF token like the real website does. Each one has its own IP address, because the
+    rate limit counts per address."""
+
     def __init__(self, world, ip):
         self.w, self.csrf = world, None
         self.c = TestClient(world.app, base_url="https://testserver", client=(ip, 40000), headers={"Origin": ORIGIN})
@@ -192,7 +200,7 @@ class Browser:
         r = self.send("POST", "/auth/mfa/enroll/confirm", {"code": totp(self.secret, self.w.clock.step())})
         assert r.status_code == 200, r.text
         assert self.send("POST", "/auth/reauth", {"password": PASSWORD}).status_code == 204
-        self.w.clock.t += 30
+        self.w.clock.t += 30  # that code is used up; the next one needs a newer step
         self.recovery = r.json()["recovery_codes"]
         return self.recovery
 
@@ -212,7 +220,7 @@ def signed_in(w, role, mfa=True, tenant=None):
     return b, uid
 
 
-# ---- WEB-03 -------------------------------------------------------------------------------------------------
+# Headers and cookie
 def test_web03_security_headers_on_every_kind_of_response(w):
     b = w.browser()
     responses = [b.send("GET", "/health"), b.send("GET", "/me"), b.send("POST", "/auth/login", {"bad": 1}),
@@ -241,7 +249,7 @@ def test_api_docs_are_off_outside_local(env):
     assert World("local").browser().send("GET", "/openapi.json").status_code == 200
 
 
-# ---- WEB-01 -------------------------------------------------------------------------------------------------
+# Requests that other websites try to send in the user's name
 def test_web01_csrf_token_and_origin_are_required_for_unsafe_requests(w):
     b, _ = signed_in(w, "EMPLOYEE", mfa=False)
     other, _ = signed_in(w, "EMPLOYEE", mfa=False)
@@ -267,7 +275,7 @@ def test_web01_login_from_a_foreign_origin_is_refused(w):
     assert (r.status_code, r.json()) == (403, {"code": "CSRF_FAILED"}) and SESSION_COOKIE not in r.cookies
 
 
-# ---- AUTH-04 ------------------------------------------------------------------------------------------------
+# Guessing passwords and codes
 def test_auth04_account_is_blocked_after_five_failures_even_with_the_right_password(w):
     email, _ = w.user("EMPLOYEE")
     for _ in range(5):
@@ -278,6 +286,18 @@ def test_auth04_account_is_blocked_after_five_failures_even_with_the_right_passw
     with connect_admin() as a:
         a.execute("UPDATE app.auth_attempts SET created_at = created_at - interval '16 minutes'")
     assert w.browser().login(email).status_code == 200, "the window passes"
+
+
+def test_auth04_old_failures_are_deleted_and_recent_ones_stay(w):
+    old, recent = (uuid.uuid4().hex * 2 for _ in range(2))
+    with connect_admin() as a:
+        for key, age in ((old, "25 hours"), (recent, "14 minutes")):
+            a.execute("INSERT INTO app.auth_attempts (kind, key_hash, created_at) "
+                      "VALUES ('LOGIN_IP', %s, now() - %s::interval)", (key, age))
+    w.app.state.limiter.fail("LOGIN_IP", "198.51.100.7")
+    with connect_admin() as a:
+        left = a.execute("SELECT key_hash FROM app.auth_attempts WHERE key_hash = ANY(%s)", ([old, recent],)).fetchall()
+    assert left == [(recent,)]
 
 
 def test_auth04_ip_is_blocked_after_five_failures_across_accounts(w):
@@ -322,7 +342,70 @@ def test_auth04_mfa_codes_are_rate_limited_per_user(w):
     assert fresh.send("POST", "/auth/mfa/verify", {"code": right}).status_code == 429
 
 
-# ---- sign-in flow over HTTP (SESS-01, MFA) ------------------------------------------------------------------
+def test_auth04_the_right_password_gives_no_new_guesses_for_the_phone_code(w):
+    """Somebody with a stolen password knows one secret. Proving it again and again must not reset the count of the
+    other one, or they can try phone codes forever."""
+    owner, _ = signed_in(w, "MANAGER")
+    thief = w.browser()
+    thief.login(owner.email)
+    right = totp(owner.secret, w.clock.step())
+    wrong = "000000" if right != "000000" else "111111"
+    answers = []
+    for _ in range(3):
+        answers += [thief.send("POST", "/auth/mfa/verify", {"code": wrong}).status_code for _ in range(3)]
+        assert thief.send("POST", "/auth/reauth", {"password": PASSWORD}).status_code == 204
+    assert answers == [400] * 5 + [429] * 4
+
+
+# Strange input
+@pytest.mark.parametrize("path, body, expected", [
+    ("/auth/mfa/verify", {"code": "\u0967\u0968\u0969\u096a\u096b\u096c"}, (400, "MFA_INVALID")),  # Hindi digits
+    ("/auth/mfa/recovery", {"code": "\u00e9" * 20}, (400, "MFA_INVALID")),
+    ("/auth/login", {"email": "a\x00b@example.test", "password": "x"}, (401, "INVALID_CREDENTIALS")),
+    ("/auth/password/reset/request", {"email": "a\x00b@example.test"}, (202, None)),
+])
+def test_unusual_characters_get_a_normal_answer_and_not_a_crash(w, path, body, expected):
+    b, _ = signed_in(w, "MANAGER")
+    r = b.send("POST", path, body)
+    assert (r.status_code, r.json().get("code")) == expected
+
+
+@pytest.mark.parametrize("body", [b'{"password": "my-secret-password"}', b'{"email": 5, "password": "my-secret-password"}',
+                                  b'{"email": "a@example.test", "password": "\\ud800"}', b'{"my-secret-password'])
+def test_a_bad_request_is_never_sent_back(w, body):
+    r = w.browser().c.post("/auth/login", content=body, headers={"Content-Type": "application/json"})
+    assert (r.status_code, r.json()) == (422, {"code": "INPUT_INVALID"})
+
+
+def test_web03_a_crash_has_a_code_and_the_security_headers_too(w, monkeypatch):
+    def boom(*args):
+        raise RuntimeError("my-secret-password")
+    monkeypatch.setattr(w.svc, "authenticate", boom)
+    c = TestClient(w.app, base_url="https://testserver", headers={"Origin": ORIGIN}, raise_server_exceptions=False)
+    r = c.post("/auth/login", json={"email": "a@example.test", "password": "x"})
+    assert (r.status_code, r.json()) == (500, {"code": "INTERNAL_ERROR"})
+    for name, value in SECURITY_HEADERS.items():
+        assert r.headers.get(name) == value, name
+
+
+@pytest.mark.parametrize("path", ["/auth/login", "/incidents", "/ui/login"])
+def test_big_bodies_are_refused_before_they_are_read(w, path):
+    b = w.browser()
+    big = {"Content-Type": "application/json", "Content-Length": str(MAX_FORM_BYTES + 1)}
+    r = b.c.post(path, content=b"{}", headers=big)
+    assert r.status_code == 413 and r.json()["code"] in ("REQUEST_TOO_LARGE", "FORM_TOO_LARGE")
+    r = b.c.post(path, content=iter([b"{}"]))  # sent in pieces, so nobody knows how big it will get
+    assert r.status_code == 413
+    assert b.c.post(path, json={}).status_code != 413
+
+
+def test_web01_a_csrf_token_with_unusual_characters_is_just_wrong(w):
+    b, _ = signed_in(w, "EMPLOYEE", mfa=False)
+    r = b.send("POST", "/auth/logout", csrf=False, headers={"X-CSRF-Token": b"caf\xe9"})
+    assert (r.status_code, r.json()) == (403, {"code": "CSRF_FAILED"})
+
+
+# The whole sign-in
 def test_full_sign_in_flow_rotates_the_session_at_every_step(w):
     email, _ = w.user("MANAGER")
     b = w.browser()
@@ -367,7 +450,7 @@ def test_user_with_two_tenants_must_choose(w):
 def test_recovery_code_over_http_suspends_flagged_permissions(w):
     admin, _ = signed_in(w, "ORG_ADMIN")
     _, target = w.user("EMPLOYEE")
-    lost = w.browser()  # the admin signs in on a new device and has lost the authenticator
+    lost = w.browser()  # the admin lost the phone and signs in from another computer
     lost.login(admin.email)
     r = lost.send("POST", "/auth/mfa/recovery", {"code": admin.recovery[0]})
     assert r.status_code == 200 and r.json()["mfa_verified"] is False
@@ -377,7 +460,7 @@ def test_recovery_code_over_http_suspends_flagged_permissions(w):
     assert lost.send("POST", "/auth/mfa/recovery", {"code": admin.recovery[0]}).json() == {"code": "MFA_INVALID"}
 
 
-# ---- AUTH-02 and password reset over HTTP -------------------------------------------------------------------
+# Forgotten password
 def test_auth02_reset_request_answers_the_same_and_mails_only_real_accounts(w):
     email, _ = w.user("EMPLOYEE")
     b = w.browser()
@@ -393,6 +476,27 @@ def test_auth02_reset_request_answers_the_same_and_mails_only_real_accounts(w):
     assert w.browser().login(email, NEW_PASSWORD).status_code == 200
 
 
+def test_auth02_reset_request_answers_before_it_looks_for_the_account(w, monkeypatch):
+    """Finding an account and making a link takes time. The answer must already be out by then, otherwise its delay
+    tells who has an account. This checks the order of events, because measuring milliseconds fails at random."""
+    events = []
+    real = w.svc.request_reset
+    monkeypatch.setattr(w.svc, "request_reset", lambda email: events.append("looked") or real(email))
+    email, _ = w.user("EMPLOYEE")
+
+    async def noting(scope, receive, send):
+        async def send_and_note(message):
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                events.append("answered")
+        await w.app(scope, receive, send_and_note)
+
+    b = w.browser()
+    b.c = TestClient(noting, base_url="https://testserver", client=("10.7.7.7", 1), headers={"Origin": ORIGIN})
+    assert b.send("POST", "/auth/password/reset/request", {"email": email}).status_code == 202
+    assert events == ["answered", "looked"] and [m[0] for m in w.mail] == [email]
+
+
 def test_reset_requests_are_rate_limited_per_ip(w):
     b = w.browser()
     for _ in range(5):
@@ -400,12 +504,11 @@ def test_reset_requests_are_rate_limited_per_ip(w):
     assert b.send("POST", "/auth/password/reset/request", {"email": "a@example.test"}).status_code == 429
 
 
-# ---- AUTHZ-01 -----------------------------------------------------------------------------------------------
+# Every route against every role
 def _route_policies(app):
     found = {}
     for route in app.routes:
-        if not isinstance(route, APIRoute):
-            continue
+        assert isinstance(route, APIRoute), f"{route} cannot have a policy, so nobody would notice that it is open"
         names = [getattr(d.call, "policy", None) for d in route.dependant.dependencies]
         names = [n for n in names if n is not None]
         for method in route.methods:
@@ -456,9 +559,10 @@ def test_authz01_permission_matrix_every_permission_route_against_every_role(w):
                 assert r.status_code == 403, (role, path)
 
 
-# ---- AUTHZ-03 and RLS-API -----------------------------------------------------------------------------------
+# Other organisations and other departments
 def _published(w, tenant, *members):
-    """An approved runbook in a fresh department of `tenant`, readable by `members` (two admins publish it)."""
+    """An approved document in a new department that `members` may read. It takes two admins, since nobody may approve
+    their own text."""
     from nexus_api.audit.chain import AuditKeys
     from nexus_api.knowledge.documents import KnowledgeService
     from nexus_api.knowledge.retrieval import HashEmbedder
@@ -491,7 +595,7 @@ def test_authz03_rls_api_foreign_document_is_404_like_a_missing_one(w):
 
 def test_rag02_http_download_rechecks_the_department_on_every_request(w):
     member, member_id = signed_in(w, "EMPLOYEE", mfa=False)
-    colleague, _ = signed_in(w, "IT_OPERATOR", mfa=False)  # same tenant, other department (none)
+    colleague, _ = signed_in(w, "IT_OPERATOR", mfa=False)  # same organisation, but in no department
     doc, dept, author, svc = _published(w, w.tenant, member_id)
     assert member.send("GET", f"/documents/{doc}").status_code == 200
     r = colleague.send("GET", f"/documents/{doc}")
@@ -500,7 +604,7 @@ def test_rag02_http_download_rechecks_the_department_on_every_request(w):
     svc.conn.autocommit = True
     with svc.conn:
         svc.remove_department_member(w.tenant, author, dept, member_id)
-    r = member.send("GET", f"/documents/{doc}")  # same session, next request
+    r = member.send("GET", f"/documents/{doc}")  # still the same session
     assert (r.status_code, r.json()) == (404, {"code": "NOT_FOUND"})
 
 
@@ -536,7 +640,7 @@ def test_mfa05_authz02_reset_over_http_needs_fresh_reauth_and_the_user_can_cance
     assert user.send("POST", f"/auth/mfa-reset/{rid}/cancel").json() == {"code": "RESET_CLOSED"}
 
 
-# ---- settings -----------------------------------------------------------------------------------------------
+# Settings
 @pytest.mark.parametrize("origin", ["", "http://example.com", "https://a.test/", "http://localhost.evil.test",
                                     "https://a.test/path", "javascript:alert(1)"])
 def test_bad_web_origin_settings_fail_closed(monkeypatch, origin):

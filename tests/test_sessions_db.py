@@ -1,6 +1,7 @@
-"""Phase 2, step 2: AUTH-01 (one-time hashed tokens), SESS-01 (rotation), SESS-02 (revocation and expiry), AUTHZ-02 (no self role change).
+"""When a session ends, what a role or password change does to it, and one-time reset links. Runs against a real
+database.
 
-Real PostgreSQL needed. Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Without a database these tests are skipped, unless REQUIRE_DB=1 is set.
 """
 import base64
 import os
@@ -41,10 +42,10 @@ def svc(env):
 
 
 def enroll(svc, tok):
-    """Enroll TOTP for the session's user; returns the new MFA-verified session (role changes need MFA since step 2.3)."""
+    """Set up a phone for this user and return a session that may change roles."""
     b32, _ = svc.begin_enrollment(tok)
     new, _ = svc.confirm_enrollment(tok, totp(base64.b32decode(b32), int(time.time()) // 30))
-    svc.reauthenticate(new, PASSWORD)  # role changes need password and MFA in the last 5 minutes (AUTHZ-02)
+    svc.reauthenticate(new, PASSWORD)
     return new
 
 
@@ -129,16 +130,33 @@ def test_sess01_password_change_revokes_every_session_and_issues_a_new_one(svc, 
     assert svc.authenticate(w.emp_email, PASSWORD) == FAILED and svc.authenticate(w.emp_email, NEW_PASSWORD).ok
 
 
+def test_sess01_password_and_sessions_change_together_or_not_at_all(svc, w, monkeypatch):
+    """If ending the sessions fails, the password stays as it was. Otherwise a thief's session would live on after the
+    owner changed the password because of that thief."""
+    link, audit = svc.request_reset(w.emp_email), svc._audit
+
+    def fails(c, chain, action, **kw):
+        if action == "SESSIONS_REVOKED":
+            raise RuntimeError("the database went away")
+        audit(c, chain, action, **kw)
+    monkeypatch.setattr(svc, "_audit", fails)
+    for attempt in (lambda: svc.change_password(w.emp_tok, PASSWORD, NEW_PASSWORD),
+                    lambda: svc.reset_password(link, NEW_PASSWORD)):
+        with pytest.raises(RuntimeError):
+            attempt()
+        assert svc.authenticate(w.emp_email, PASSWORD).ok and svc.authenticate(w.emp_email, NEW_PASSWORD) == FAILED
+
+
 def test_sess01_and_authz02_role_change(svc, w):
     with pytest.raises(IdentityError, match="FORBIDDEN"):
-        svc.set_role(w.admin_tok, w.admin, "AUDITOR")  # no self role change
+        svc.set_role(w.admin_tok, w.admin, "AUDITOR")  # their own role
     with pytest.raises(IdentityError, match="FORBIDDEN"):
         svc.set_role(w.emp_tok, w.admin, "EMPLOYEE")  # not an admin
     outsider_tenant = svc.create_tenant("Outsider")
     out_admin = svc.create_user(f"o-{uuid.uuid4().hex[:8]}@example.test", PASSWORD)
     svc.add_member(outsider_tenant, out_admin, "ORG_ADMIN")
     with pytest.raises(IdentityError, match="NOT_A_MEMBER"):
-        svc.set_role(enroll(svc, svc.create_session(out_admin, outsider_tenant)), w.emp, "MANAGER")  # admin of ANOTHER tenant
+        svc.set_role(enroll(svc, svc.create_session(out_admin, outsider_tenant)), w.emp, "MANAGER")  # admin, but of another organisation
     assert svc.validate(w.emp_tok).role == "EMPLOYEE"
     svc.set_role(w.admin_tok, w.emp, "MANAGER")
     assert svc.validate(w.emp_tok) is None, "the target's sessions are revoked when the role changes"

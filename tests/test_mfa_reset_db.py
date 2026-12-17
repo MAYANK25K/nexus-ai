@@ -1,7 +1,7 @@
-"""Phase 2, step 6: MFA-05 (delayed admin MFA reset), MFA-08 (platform reset for a sole admin) and AUTHZ-02
-(sensitive admin actions need a recent password AND a recent MFA check) against a real PostgreSQL.
+"""Resetting the phone code of somebody else, and the rule that such actions need a password and a code from the last
+five minutes. Runs against a real database.
 
-Skipped on a laptop without the database; must run in CI (REQUIRE_DB=1).
+Without a database these tests are skipped, unless REQUIRE_DB=1 is set.
 """
 import importlib.util
 import os
@@ -41,7 +41,8 @@ def code_of(fn, *args):
 
 
 def age(person, column, minutes):
-    """Move a session timestamp into the past (and the factor's activation with it, so MFA still counts)."""
+    """Pretend the last password or phone check was `minutes` ago. The phone's activation moves back too, because a
+    code from before the activation would not count at all."""
     if column == "mfa_verified_at":
         admin_sql("UPDATE app.mfa_factors SET activated_at = activated_at - make_interval(mins => %s) "
                   "WHERE user_id = %s", minutes + 1, person.id)
@@ -50,6 +51,7 @@ def age(person, column, minutes):
 
 
 def make_due(reset_id):
+    """Pretend the 24 hours are over."""
     admin_sql("UPDATE app.mfa_resets SET effective_at = now() - interval '1 second', "
               "requested_at = now() - interval '1 second' - make_interval(hours => %s) WHERE id = %s",
               RESET_DELAY_HOURS, reset_id)
@@ -65,6 +67,15 @@ def audit_actions(chain_id, target_id):
                                     "ORDER BY seq", chain_id, target_id).fetchall()]
 
 
+def reset_status(reset_id):
+    return admin_sql("SELECT status FROM app.mfa_resets WHERE id = %s", reset_id).fetchone()[0]
+
+
+def unused_codes(user_id):
+    return admin_sql("SELECT count(*) FROM app.recovery_codes WHERE user_id = %s AND used_at IS NULL",
+                     user_id).fetchone()[0]
+
+
 def factor_status(user_id):
     return [r[0] for r in admin_sql("SELECT status FROM app.mfa_factors WHERE user_id = %s", user_id).fetchall()]
 
@@ -77,7 +88,7 @@ def org(svc, clock, tenant):
     return a1, a2, user
 
 
-# ---- MFA-05 ---------------------------------------------------------------------------------------------------
+# The normal reset, started by another admin
 def test_mfa05_reset_of_oneself_is_rejected(svc, org):
     a1, _, _ = org
     assert code_of(svc.request_mfa_reset, a1.tok, a1.id) == "FORBIDDEN"
@@ -99,25 +110,28 @@ def test_mfa05_admin_without_recent_password_or_recent_mfa_is_rejected(svc, org)
     age(a1, "reauth_at", FRESH_MINUTES + 1)
     assert code_of(svc.request_mfa_reset, a1.tok, user.id) == "REAUTH_REQUIRED"
     svc.reauthenticate(a1.tok, PASSWORD)
-    age(a1, "mfa_verified_at", FRESH_MINUTES + 1)  # MFA still valid, just not recent
+    age(a1, "mfa_verified_at", FRESH_MINUTES + 1)  # good enough for ordinary work, but not recent
     assert code_of(svc.request_mfa_reset, a1.tok, user.id) == "REAUTH_REQUIRED"
 
 
 def test_mfa05_reset_waits_for_the_delay_then_revokes_factor_codes_and_sessions(svc, org):
-    a1, _, user = org
+    """complete_due_mfa_resets() works on all tenants, and an old database can hold due resets of earlier runs. So this
+    looks only at its own rows and never at the number it returns."""
+    a1, a2, user = org
     rid = svc.request_mfa_reset(a1.tok, user.id)
+    later = svc.request_mfa_reset(a1.tok, a2.id)
     hours = admin_sql("SELECT extract(epoch FROM effective_at - requested_at) / 3600 FROM app.mfa_resets "
                       "WHERE id = %s", rid).fetchone()[0]
     assert round(hours) == RESET_DELAY_HOURS == 24
-    assert svc.complete_due_mfa_resets() == 0  # not yet due: nothing changes
-    assert factor_status(user.id) == ["ACTIVE"] and svc.validate(user.tok) is not None
+    svc.complete_due_mfa_resets()
+    assert reset_status(rid) == "PENDING", "the 24 hours are not over"
+    assert factor_status(user.id) == ["ACTIVE"] and unused_codes(user.id) == 10 and svc.validate(user.tok) is not None
     make_due(rid)
-    assert svc.complete_due_mfa_resets() == 1
-    assert factor_status(user.id) == ["REVOKED"]
-    assert admin_sql("SELECT count(*) FROM app.recovery_codes WHERE user_id = %s AND used_at IS NULL",
-                     user.id).fetchone()[0] == 0
-    assert svc.validate(user.tok) is None
-    assert svc.complete_due_mfa_resets() == 0  # done once only
+    svc.complete_due_mfa_resets()
+    assert reset_status(rid) == "COMPLETED"
+    assert factor_status(user.id) == ["REVOKED"] and unused_codes(user.id) == 0 and svc.validate(user.tok) is None
+    assert reset_status(later) == "PENDING" and factor_status(a2.id) == ["ACTIVE"], "only the one that was due"
+    svc.complete_due_mfa_resets()  # a second run must not do it again, see the audit list below
     assert ("MFA_RESET_REQUESTED", "USER_AND_ORG_ADMINS") in events(user.id)
     assert ("MFA_RESET_COMPLETED", "USER_AND_ORG_ADMINS") in events(user.id)
     assert audit_actions(user.tenant, user.id)[-3:] == ["MFA_RESET_REQUESTED", "MFA_RESET_COMPLETED", "SESSIONS_REVOKED"]
@@ -129,7 +143,7 @@ def test_mfa05_after_reset_flagged_permissions_are_off_until_a_new_totp(svc, clo
     svc.complete_due_mfa_resets()
     user.tok = svc.create_session(user.id, user.tenant)
     assert code_of(svc.authorize, user.tok, "approval.decide.production") == "MFA_REQUIRED"
-    user.enroll(clock)  # re-enrollment is allowed
+    user.enroll(clock)
     assert svc.authorize(user.tok, "approval.decide.production").user_id == user.id
 
 
@@ -144,8 +158,8 @@ def test_mfa05_the_user_can_cancel_and_then_nothing_happens(svc, org):
     rid = svc.request_mfa_reset(a1.tok, user.id)
     svc.cancel_mfa_reset(user.tok, rid)
     make_due(rid)
-    assert svc.complete_due_mfa_resets() == 0
-    assert factor_status(user.id) == ["ACTIVE"]
+    svc.complete_due_mfa_resets()
+    assert reset_status(rid) == "CANCELLED" and factor_status(user.id) == ["ACTIVE"]
     assert code_of(svc.cancel_mfa_reset, user.tok, rid) == "RESET_CLOSED"
     assert ("MFA_RESET_CANCELLED", "USER_AND_ORG_ADMINS") in events(user.id)
     assert "MFA_RESET_CANCELLED" in audit_actions(user.tenant, user.id)
@@ -171,12 +185,12 @@ def test_mfa05_other_tenants_cannot_see_or_target(svc, clock, org):
 
 def test_mfa05_database_rejects_a_self_requested_reset_row(svc, org):
     a1, _, _ = org
-    with pytest.raises(Exception, match="check"):
+    with pytest.raises(Exception, match='"mfa_resets_check"'):  # the rule about the person, not the one about the delay
         admin_sql("INSERT INTO app.mfa_resets (tenant_id, target_user_id, requested_by, effective_at) "
-                  "VALUES (%s, %s, %s, now())", a1.tenant, a1.id, a1.id)
+                  "VALUES (%s, %s, %s, now() + interval '1 day')", a1.tenant, a1.id, a1.id)
 
 
-# ---- MFA-08 ---------------------------------------------------------------------------------------------------
+# The command line reset for an organisation's only admin
 @pytest.mark.parametrize("admin_ref, owner_ref", [
     ("", "CONF_OWNER_1"), ("CONF_ADMIN_1", ""), ("CONF_SAME", "CONF_SAME"),
     ("free text with spaces", "CONF_OWNER_1"), (None, "CONF_OWNER_1"),
@@ -207,6 +221,7 @@ def test_mfa08_sole_admin_reset_is_immediate_and_audited(svc, tenant, clock):
 
 
 def load_cli():
+    """tools/ is not a package, so the script has to be loaded by its path."""
     path = Path(__file__).resolve().parent.parent / "tools" / "platform_mfa_reset.py"
     spec = importlib.util.spec_from_file_location("platform_mfa_reset", path)
     mod = importlib.util.module_from_spec(spec)
@@ -221,17 +236,17 @@ def test_mfa08_command_line_refuses_then_succeeds(svc, tenant, clock):
     assert cli.main(base + ["--admin-confirmation", "SAME_1", "--owner-confirmation", "SAME_1"]) == 2
     assert factor_status(sole.id) == ["ACTIVE"]
     with pytest.raises(SystemExit):
-        cli.main(base + ["--admin-confirmation", "CONF_A_2"])  # the owner's confirmation is mandatory
+        cli.main(base + ["--admin-confirmation", "CONF_A_2"])  # the owner's confirmation is missing
     assert cli.main(base + ["--admin-confirmation", "CONF_A_2", "--owner-confirmation", "CONF_O_3"]) == 0
     assert factor_status(sole.id) == ["REVOKED"]
 
 
-# ---- AUTHZ-02 -------------------------------------------------------------------------------------------------
+# Password and code from the last five minutes
 def test_authz02_role_change_needs_recent_password_and_recent_mfa(svc, org):
     a1, _, user = org
     age(a1, "reauth_at", FRESH_MINUTES + 1)
     assert code_of(svc.set_role, a1.tok, user.id, "EMPLOYEE") == "REAUTH_REQUIRED"
-    assert code_of(svc.reauthenticate, a1.tok, "wrong password entirely") != "REAUTH_REQUIRED"
+    assert code_of(svc.reauthenticate, a1.tok, "wrong password entirely") == "INVALID_CREDENTIALS"
     assert code_of(svc.set_role, a1.tok, user.id, "EMPLOYEE") == "REAUTH_REQUIRED"  # a wrong password does not count
     svc.reauthenticate(a1.tok, PASSWORD)
     svc.set_role(a1.tok, user.id, "EMPLOYEE")
@@ -245,7 +260,7 @@ def test_authz02_fresh_window_is_five_minutes(svc, org):
     a1, _, user = org
     assert FRESH_MINUTES == 5
     age(a1, "reauth_at", FRESH_MINUTES - 1)
-    svc.set_role(a1.tok, user.id, "EMPLOYEE")  # 4 minutes ago still counts
+    svc.set_role(a1.tok, user.id, "EMPLOYEE")
     age(a1, "reauth_at", 2)
     assert code_of(svc.set_role, a1.tok, user.id, "MANAGER") == "REAUTH_REQUIRED"
 

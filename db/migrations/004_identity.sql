@@ -1,5 +1,6 @@
--- Phase 2, step 1: tenants, users and memberships. Runs as nexus_owner.
--- users hold password hashes, so ONLY nexus_auth can touch them (nexus_app has no grant at all).
+-- Organisations (tenants), people (users) and who belongs where with which role (memberships).
+-- The users table holds password hashes, so only the sign-in code (role nexus_auth) may open it. The rest of the
+-- program runs as nexus_app and has no access to it at all.
 CREATE TABLE IF NOT EXISTS app.tenants (
     id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
     name       text NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
@@ -30,7 +31,7 @@ ALTER TABLE app.users       FORCE ROW LEVEL SECURITY;
 ALTER TABLE app.memberships ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.memberships FORCE ROW LEVEL SECURITY;
 
--- Identity module: works before any tenant is known (login), so it sees all rows of these three tables only.
+-- At login nobody knows the tenant yet, so nexus_auth has to see all rows of these three tables.
 DROP POLICY IF EXISTS auth_all ON app.tenants;
 CREATE POLICY auth_all ON app.tenants TO nexus_auth USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS auth_all ON app.users;
@@ -39,7 +40,7 @@ DROP POLICY IF EXISTS auth_all ON app.memberships;
 CREATE POLICY auth_all ON app.memberships TO nexus_auth USING (true) WITH CHECK (true);
 GRANT SELECT, INSERT, UPDATE ON app.tenants, app.users, app.memberships TO nexus_auth;
 
--- Runtime role: read-only view of its own tenant. It cannot change roles (no self role change, AUTHZ-02).
+-- nexus_app may read its own tenant and change nothing, so a bug elsewhere in the program cannot hand out roles.
 DROP POLICY IF EXISTS tenant_isolation ON app.memberships;
 CREATE POLICY tenant_isolation ON app.memberships TO nexus_app
     USING (tenant_id = nullif(current_setting('app.tenant_id', true), '')::uuid);
