@@ -166,6 +166,26 @@ Then play the story:
 | `auditor@demo.nexus.test` (Lena) | Press "Check it now" |
 | `admin@demo.nexus.test` (Sam) | Look at the people. Change somebody's job |
 
+### Try it with two companies
+
+Many companies can share one NEXUS. This command creates two of them, Acme and Globex, and lets Globex try to get at the
+data of Acme:
+
+```powershell
+python tools/two_companies.py       # press Enter after each step. Docker must be running
+```
+
+| Globex tries to | What happens |
+|---|---|
+| Open an incident of Acme by its exact number | "Not found", the same answer as for a number that does not exist |
+| Search and open the documents of Acme | It finds only its own |
+| Approve a restart for Acme | Refused. The request stays open until a manager of Acme decides |
+| Read everything, as if our program had a bug | The database itself hides the rows of Acme |
+
+In the last step the lock of the database is switched off on purpose. Then the data of Acme shows up, so the lock was really
+doing the work. The command uses its own empty database and removes it at the end. It does not touch the demo.
+[Every step explained](docs/RUN_IT.md#two-companies-in-one-nexus)
+
 ## Read more
 
 | I want to | Read |

@@ -184,6 +184,34 @@ cd nexus-ai
 .\.venv\Scripts\python tools/demo.py start
 ```
 
+### Two companies in one NEXUS
+
+The demo has one company. This test makes two, **Acme** and **Globex**, in the same database. Then Globex tries to reach the
+data of Acme. You need only steps 1 to 8 for it, and Docker Desktop has to be open.
+
+```powershell
+.\.venv\Scripts\python tools/two_companies.py
+```
+
+Read what is on the screen, then press Enter for the next step.
+
+| Step | What happens | What you should see |
+|---|---|---|
+| 1 | Two companies are created, each with three people, one document and one incident | Both incidents are in **one** table |
+| 2 | Both IT operators open their list | Each one sees only the incident of their own company |
+| 3 | Globex opens the Acme incident by its exact number | `404 NOT_FOUND`, the same as for an invented number. So Globex cannot even find out that it exists |
+| 4 | Globex searches for the secret code in the Acme document | Only its own document is found |
+| 5 | The manager of Globex approves a restart for Acme | Refused, and the request is still `PENDING`. Then Maria from Acme can approve it |
+| 6 | We act as if our program had a bug and forgot to ask for one company only | The database still shows only one company. If no company is named, it shows nothing |
+| 7 | We switch the lock of the database off on purpose | Now the Acme incident **does** appear. With the lock on, it is hidden again |
+
+At the end it must say `RESULT: 18 of 18 checks passed`. The test uses its own database and removes it. Your demo stays as it
+is. Add `--auto` to run it without stopping.
+
+**What this does not show.** The lock helps against mistakes in our program. It does not stop somebody who has the password of
+the database administrator or who has taken over the whole server. And the pretend services are shared: if Acme restarts
+`payments-api`, Globex sees it healthy too. Real services would have to be kept apart for each company.
+
 ## Part 5 (if you like): switch on a real AI
 
 Until now, simple rules played the part of the AI. With Ollama, a real AI runs on your own computer. It is free, it needs
