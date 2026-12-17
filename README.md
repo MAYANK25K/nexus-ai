@@ -166,25 +166,50 @@ Then play the story:
 | `auditor@demo.nexus.test` (Lena) | Press "Check it now" |
 | `admin@demo.nexus.test` (Sam) | Look at the people. Change somebody's job |
 
-### Try it with two companies
+### Two companies in one NEXUS
 
-Many companies can share one NEXUS. This command creates two of them, Acme and Globex, and lets Globex try to get at the
-data of Acme:
+Many companies can share one NEXUS. Here are two of them, **Acme** and **Globex**. Both use the same website, the same
+program and the same database. The name of the company is at the top left of each picture.
+
+**1. Both companies report a problem.** Anna from Acme writes that customers cannot pay. Gina from Globex writes that the
+warehouse screen is slow. Then the IT person of each company opens the same page:
+
+| Omar, IT at **Acme** | Oscar, IT at **Globex** |
+|---|---|
+| ![Omar from Acme sees one incident: customers cannot pay](docs/images/14-acme-it.png) | ![Oscar from Globex sees one incident: the warehouse screen is slow](docs/images/15-globex-it.png) |
+| Sees only the problem of Anna | Sees only the problem of Gina |
+
+**2. Oscar gets the exact link to the Acme incident and opens it.** Perhaps somebody sent it to him by mistake. He sees "Not
+found". An invented link gives the same answer, so he cannot even find out that the incident exists.
+
+![Oscar from Globex opens the link of the Acme incident. The page says: Not found.](docs/images/16-globex-opens-acme-link.png)
+
+**3. Omar asks for a restart.** Both managers have the same job and look at the same moment, but only one gets the question:
+
+| Maria, manager at **Acme** | Max, manager at **Globex** |
+|---|---|
+| ![Maria from Acme is asked: Restart payments-api?](docs/images/17-acme-manager.png) | ![Max from Globex sees: You are all caught up](docs/images/18-globex-manager.png) |
+| Can say yes or no | Does not know that there is a question |
+
+**Why does this work?** Every row in the database belongs to one company. The database itself hides the rows of all others,
+even if our program forgets to ask for one company only.
+
+**Try to break it yourself.** This command creates the two companies and lets Globex attack Acme, step by step. It also sends
+an approval from the wrong company and reads the database directly. Docker must be running.
 
 ```powershell
-python tools/two_companies.py       # press Enter after each step. Docker must be running
+python tools/two_companies.py       # press Enter after each step
 ```
 
-| Globex tries to | What happens |
-|---|---|
-| Open an incident of Acme by its exact number | "Not found", the same answer as for a number that does not exist |
-| Search and open the documents of Acme | It finds only its own |
-| Approve a restart for Acme | Refused. The request stays open until a manager of Acme decides |
-| Read everything, as if our program had a bug | The database itself hides the rows of Acme |
+In the last step the lock of the database is switched off on purpose, and the data of Acme shows up:
 
-In the last step the lock of the database is switched off on purpose. Then the data of Acme shows up, so the lock was really
-doing the work. The command uses its own empty database and removes it at the end. It does not touch the demo.
-[Every step explained](docs/RUN_IT.md#two-companies-in-one-nexus)
+```text
+lock OFF, company = Globex -> ['ACME: customers cannot pay', 'GLOBEX: checkout is slow']
+lock ON,  company = Globex -> ['GLOBEX: checkout is slow']
+```
+
+So the lock was really doing the work. The command uses its own empty database and removes it at the end. It does not touch
+the demo. [Every step explained, and what this does not show](docs/RUN_IT.md#two-companies-in-one-nexus)
 
 ## Read more
 
